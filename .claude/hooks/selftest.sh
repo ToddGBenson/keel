@@ -1028,6 +1028,20 @@ check $'class: PowerShell: an escape inside "$( )"' block "$(pspayload $'Write-H
 check $'class: a case in a substitution with no tag command (kept)' allow "$(payload $'echo $(if true; then case x in x) echo hi;; esac; fi)')" guard-bash.sh
 check $'class: a case in a loop over a substitution, then a feature push (kept)' allow "$(payload $'for f in $(ls); do case "$f" in *.md) echo "$f";; esac; done; git push origin feat')" guard-bash.sh
 echo ""
+echo "guard-bash.sh — a body holding case or esac stays open; tag_amb refuses an expansion beside a tag word (TheHub #62331, #62350 third review)"
+# One row per class. The full input list is kept in the private mirror's corpus.
+check $'class: a tag name holding a $, in a case in an unquoted $( )' block "$(payload $'echo $(if true; then case x in x) git tag v1.2.3$x;; esac; fi)')" guard-bash.sh
+check $'class: a tag name holding $(( )), in a case in an unquoted $( )' block "$(payload $'echo $(if true; then case x in x) git tag v1.2.$((3));; esac; fi)')" guard-bash.sh
+check $'class: a tag-sending option spelled with $@, in a case in a $( )' block "$(payload $'echo $({ case x in x) git push origin --ta$@gs;; esac; })')" guard-bash.sh
+check $'class: case as an arithmetic operand, then a tag name holding a $' block "$(payload $'echo "$((x|case))"; git tag v1.2.3$x; echo "|esac ))"')" guard-bash.sh
+check $'class: a quoted tag name holding a $, in a case in a $( )' block "$(payload $'echo $(if true; then case x in x) git tag "v1.2.3$x";; esac; fi)')" guard-bash.sh
+check $'class: a tag subcommand spelled with $@, in a case in a $( )' block "$(payload $'echo $(if true; then case x in x) git ta$@g v1.2.3;; esac; fi)')" guard-bash.sh
+check $'class: a push subcommand spelled with $@, in a case in a $( )' block "$(payload $'echo $(if true; then case x in x) git pu$@sh origin v1.2.3;; esac; fi)')" guard-bash.sh
+check $'class: a quoted $( ) holding a case and a tag name holding a $' block "$(payload $'echo "$(if true; then case x in x) git tag v1.2.3$x;; esac; fi)"')" guard-bash.sh
+check $'class: a case pattern in a $( ) in ${ }, then a # and a tag push' block "$(payload $'echo ${y:-$(case x in x) echo };; esac) #}; git push origin v1.2.3')" guard-bash.sh
+check $'class: a substitution holding case, then a git command that writes nothing (kept)' allow "$(payload $'echo $(case x in x) echo hi;; esac); git status')" guard-bash.sh
+check $'class: a commit message heredoc naming case, then a feature push (kept)' allow "$(payload $'git commit -m "$(cat <<\'EOF\'\nfix the case where x\nEOF\n)" && git push origin feature-x')" guard-bash.sh
+echo ""
 echo "guard-write.sh — must BLOCK (AU-9, AIC-5)"
 check "hand-edit generated SARIF" block "$(wpayload 'evidence/142/g4/scan.sarif' 'x')"    guard-write.sh
 check "hand-edit generated XML"   block "$(wpayload 'evidence/142/g4/results.xml' 'x')"   guard-write.sh
