@@ -1923,13 +1923,15 @@ function endc() {   # the end of a command at this level, then the bodies that s
 function flush() {
   if (have) {
     gsub(/\n/, "\003", tok); out(tok); nw++
-    # a quoted or escaped spelling (\case, "case") is a word, not the reserved word (TheHub #62331 review)
-    if (fn && nw == 1 && !lq) { if (tok == "case") fcd[fn]++; else if (tok == "esac" && fcd[fn]) fcd[fn]-- }
     # Second review of TheHub #62331: where bash reads case as the reserved word cannot be told from
     # the place of the word alone (after then, do, { or !; an arithmetic operand, a [[ ]] operand and an
     # array element are plain words). So a body holding a word spelled case or esac, in any place
     # and however quoted, is a reading that can be wrong (a \004 line), and tag_amb judges the text.
-    if (fn && (tok == "case" || tok == "esac")) amb = 1
+    # Third review: and from that word on, no ) ends the body (fcd), since which ) bash ends it at
+    # cannot be told by pattern. The body is left open to the end of the text, and its commands are
+    # still read as commands. Before, a case pattern ended it, and the tag command after the pattern
+    # was read as words of the outer command.
+    if (fn && (tok == "case" || tok == "esac")) { fcd[fn] = 1; amb = 1 }
     tok = ""; have = 0; lq = 0
   }
 }
@@ -2054,7 +2056,7 @@ END {
       brk(); continue
     }
     if (c == ")") {
-      if (fn && ft[fn] == "p" && sp == fsp[fn] && !fcd[fn]) { unnest(); continue }   # the end of $(...)
+      if (fn && ft[fn] == "p" && sp == fsp[fn] && !fcd[fn]) { unnest(); continue }   # the end of $(...), unless it held case or esac
       if (sp > (fn ? fsp[fn] : 0)) { if (pst[sp] == "a") na--; else if (pst[sp] == "e") ne--; sp-- }   # a case pattern pops no outer level
       brk(); continue
     }
@@ -2438,21 +2440,57 @@ tag_guard() { # $1: bash|ps, $2: the command text
 }
 # TheHub #62331, #62350: a tokenizer says (a \004 line) when its reading of the text can differ
 # from the shell's: a # it cannot prove is a comment, holding a quote, a backslash, a $, a backtick
-# or a <<; a heredoc delimiter it cannot read; a quote or substitution left open. Such a text is
-# also judged the blunt way: quotes and escapes removed, a word shaped like a release tag (or a
-# tag-sending option or config key) together with a word that can write one is refused.
+# or a <<; a heredoc delimiter it cannot read; a quote or substitution left open; a body holding
+# case or esac. Such a text is also judged the blunt way, on its words as written:
+#   - a word shaped like a release tag (or a tag-sending option or config key) together with a
+#     word that can write one is refused (quotes and escapes removed);
+#   - third review of TheHub #62331: so is a word that can write one, or a word that could become
+#     one after expansion, next to any other word holding an expansion ($, a backtick, $(( ))),
+#     a glob or brace pattern, a quote or a backslash. The tag word need not be literal: the
+#     structured reading of this text can be wrong, so its tag_dyn cannot be relied on.
+#     v1.2.$((3)), "v1.2.3$x", ta$@g and pu$@sh are refused this way. A word that could become
+#     one holds such a character, and its literal letters, once each $name is taken out, are in
+#     order within push, tag, send-pack, update-ref, fetch, config or api ($x, ta$@g, p*h).
 tag_sep=$'[;|&(){}<>=,\n\t\r]'   # held in a variable: a } written in ${t//[...]/ } ends the expansion there
+tag_wsep=$'[;|&()<>\n\t\r]'      # tag_amb: the words as written, a { } , and = kept in them
+tag_amb_cmds="push tag send-pack update-ref fetch config api"
+tag_amb_ere='^(.*)[$]([a-z_][a-z0-9_]*|[0-9@*#?!$-]|)(.*)$'   # a $name (or $@, $1, a bare $) in a word
 tag_amb() { # $1: the text
-  local t=$1 a deep=() shaped=0 cmd=0
-  t=${t//$'\\\n'/}; t=${t//[\'\"\`\\]/}
+  local t=$1 a deep=() raw=() shaped=0 cmd=0 nc=0 ne=0 nce=0 nres=0 gitish=0 r p ch k x isc ise
+  t=${t//$'\\\n'/}
+  read -r -a raw <<< "${t//$tag_wsep/ }"
+  for a in "${raw[@]}"; do
+    isc=0; ise=0
+    case "$a" in *[\$\`*?[{,\'\"\\]*) ise=1 ;; esac
+    r=${a,,}; r=${r//[\'\"\`\\]/}
+    case " $tag_amb_cmds " in *" $r "*) isc=1; cmd=1 ;; esac
+    if [ "$ise" -eq 1 ] && [ "$isc" -eq 0 ]; then
+      while [[ $r =~ $tag_amb_ere ]]; do r=${BASH_REMATCH[1]}${BASH_REMATCH[3]}; done
+      r=${r//[*?{\}\[\],]/}
+      p="*"; for ((k = 0; k < ${#r}; k++)); do ch=${r:k:1}; p+="$ch*"; done
+      for x in $tag_amb_cmds; do
+        # shellcheck disable=SC2053  # p is a pattern on purpose: the word letters, in order
+        [[ $x == $p ]] && { isc=1; [ -n "$r" ] && nres=$((nres + 1)); break; }
+      done
+    fi
+    [ "$isc" -eq 1 ] && nc=$((nc + 1))
+    [ "$ise" -eq 1 ] && ne=$((ne + 1))
+    [ "$isc" -eq 1 ] && [ "$ise" -eq 1 ] && nce=$((nce + 1))
+  done
+  t=${t//[\'\"\`\\]/}
   read -r -a deep <<< "${t//$tag_sep/ }"
   tag_shaped "${deep[@]}" && shaped=1
   for a in "${deep[@]}"; do
     tag_cfg "$a" && shaped=1
-    case "${a,,}" in push|tag|send-pack|update-ref|fetch|config|api) cmd=1 ;; esac
+    case "${a,,}" in push|tag|send-pack|update-ref|fetch|config|api) cmd=1 ;; *git*|gh|gh.exe|*[/\\]gh|*[/\\]gh.exe) gitish=1 ;; esac
   done
-  [ "$shaped" -eq 1 ] && [ "$cmd" -eq 1 ] && block "a command this hook cannot read the way the shell will (a # it cannot prove is a comment, holding a quote, a backslash, a \$ or a backtick; a heredoc delimiter it cannot read; or a quote left open) that names a release tag and a command that can push or create one. Write it plainly, without that comment. $tag_msg" "CM-3, AIC-1, AC-5"
-  return 0
+  [ "$shaped" -eq 1 ] && [ "$cmd" -eq 1 ] && block "a command this hook cannot read the way the shell will (a # it cannot prove is a comment, holding a quote, a backslash, a \$ or a backtick; a heredoc delimiter it cannot read; a body holding case; or a quote left open) that names a release tag and a command that can push or create one. Write it plainly, without that comment. $tag_msg" "CM-3, AIC-1, AC-5"
+  # The pair needs a text that can reach git: a literal tag or push word, a word naming git or gh,
+  # or a word whose letters could become one ($x alone, which every $( ) gives, is not enough).
+  { [ "$shaped" -eq 1 ] && [ "$nc" -gt 0 ]; } \
+    || { [ "$nc" -gt 0 ] && [ "$ne" -gt 0 ] && ! { [ "$nc" -eq 1 ] && [ "$ne" -eq 1 ] && [ "$nce" -eq 1 ]; } \
+         && { [ "$cmd" -eq 1 ] || [ "$gitish" -eq 1 ] || [ "$nres" -gt 0 ]; }; } || return 0
+  block "a command this hook cannot read the way the shell will (a # it cannot prove is a comment, holding a quote, a backslash, a \$ or a backtick; a heredoc delimiter it cannot read; a body holding case; or a quote left open) in which a word that can push or create a tag, or that could become one, stands next to a word this hook cannot read as written (a \$, a backtick, a glob or a quote). Write it plainly, with every word literal. $tag_msg" "CM-3, AIC-1, AC-5"
 }
 tag_names_ref_cmd() { # true when a word among $@ is a git subcommand that can write a tag
   local a; for a in "$@"; do case "$a" in push|tag|send-pack|update-ref|fetch|config) return 0 ;; esac; done; return 1
