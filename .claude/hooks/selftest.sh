@@ -721,6 +721,14 @@ check $'class: a -c alias given twice' block "$(payload $'git -c alias.p=status 
 check $'class: GIT_CONFIG_GLOBAL naming NUL' block "$(payload $'GIT_CONFIG_GLOBAL=nul git push origin feat')" guard-bash.sh
 check $'class: a -c alias with a plain value and an option (kept)' allow "$(payload $'git -c alias.lg=\'log --oneline\' lg -3')" guard-bash.sh
 check $'class: a comment after a plain $( ) is proved (kept)' allow "$(payload $'echo $(git rev-parse HEAD) # then; git push origin feat:main')" guard-bash.sh
+echo ""
+echo "guard-bash.sh — the push reader reads a \$( ) holding case as commands; a closer on an empty stack is out of step (TheHub #62332 third review)"
+# One row per class. The full input list is kept in the private mirror's corpus.
+check $'class: a case pattern in a $( ) in ${ }, then a # and a push to main' block "$(payload $'echo ${y:-$(case x in x) echo };; esac) #}; git push origin feat:main')" guard-bash.sh
+check $'class: on main: a case pattern in a $( ) in ${ }, then a plain push' block "$(cwpj "$onmain" $'echo ${y:-$(case x in x) echo };; esac) #}; git push')" guard-bash.sh
+check $'class: a case pattern in a $( ) in a subscript' block "$(payload $'declare -A a; a[$(case x in x) echo ];; esac) # y]=1; git push origin feat:main')" guard-bash.sh
+check $'class: a case pattern in a $( ) in ${ }, then a push on the next line' block "$(payload $'echo ${y:-$(case x in x) echo };; esac)\n#}; git push origin feat:main')" guard-bash.sh
+check $'class: a push to main in a case in an unquoted $( )' block "$(payload $'echo $(if true; then case x in x) git push origin feat:main;; esac; fi)')" guard-bash.sh
 rm -rf "$onmain" "$onfeat"
 echo ""
 echo "guard-bash.sh — a binary name is added, never substituted (TheHub #61987)"
