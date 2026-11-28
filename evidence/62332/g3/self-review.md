@@ -160,3 +160,30 @@ now fails closed. Commits: the rows first (red at the reviewed head), then the f
 - **Not run:** Linux, the python:3.13 container (no Docker for this rework), shellcheck
   (not installed on this host). CI runs them.
 
+## Third rework after the third independent review (2026-11-28)
+
+PO ruling: the last parser round, and blunt rather than clever. The fix, then the rows (9 of the 29 block rows were allowed at the reviewed head); no force-push.
+
+- **Finding 1, the stack:** a closer (`}`, `]`, `)`) that arrives with the stack empty now marks the reading out of step (`cf=1`), as the reviewer suggested. No `#` after it in that body is proved, so the text is read a second time with that `#` as a word (main's reading), and both readings are judged.
+- **Finding 1, the `$( )` skip:** the skip counts parentheses as written, so a case pattern's `)` ended it early. PR-A's rule is reused: a `$( )` whose body (as far as the count read it) holds a word spelled `case` or `esac` is not skipped at all. The word ends at its `$`, and the body is read from its `(` on as commands of this text, with `cf=1`. Swallowing the rest of the text into the word instead would hide the push after it, so the body is read rather than skipped. Reading more commands can only block more.
+- Fell out: a push to main inside a case body in an unquoted `$( )` (open on main, TheHub #62356) is refused now, since the push in the case body is read as a command.
+
+### New false positives (refused now, allowed at the reviewed head)
+
+- **A `#` after a closer the reader never saw open is read twice.** That covers a top-level case pattern, the `}` of a `{ }` group, and a stray `]` or `)`. A command is refused only when the text after such a `#` holds a push this judge refuses (`case $x in a) echo;; esac # git push origin main` and `{ git status; } # then git push origin main` are refused, as they already were at the reviewed head and on main). `case $x in a) echo;; esac # push it later` is allowed.
+- **A `$( )` holding `case` or `esac` is read as commands.** Measured, refused here and allowed at the reviewed head, but refused on main, with bash running no push: `echo $(case x in x) echo ;; esac) # ; git push origin feat:main` (bash reads a real comment), `a[$(case x in x) echo ];; esac)]=1 #]; git push origin feat:main` (bash stops at `a[]]=1`), `(( $(case x in x) echo 1 ));; esac) # )); git push origin feat:main` (a syntax error).
+- Unchanged: the 36 everyday agent commands outside the probe set get the reviewed head's verdict here and merged.
+- Merged with PR-A, PR-A's false positives apply too: `echo $(case x in x) echo hi;; esac); git push origin feature-x` is refused in the merged tree (by the tag rule), so PR-B's kept row is `... ; git status` instead.
+
+### How it was checked
+
+- **Every input:** the reviewer's 438-input set, the third review's x1 and x2 (59 inputs, 5 already in the set), and 43 of this rework's own (16 false-positive candidates, 27 attack variants; 1 already in): 534 distinct inputs, 540 rows through the real hook (PreToolUse JSON on stdin, Git Bash 5.2.37, a feature checkout as cwd unless marked main, at most 4 hook runs at a time) at main, both new heads and both merged into main, for keel and for the mirror: 4320 hook runs (2160 per repository). Each Bash input also ran through bash with stubs in git's and gh's place (`gt.py`).
+  - **Main refuses and a new head or the merged tree allows: 2 inputs, neither a write.** `echo $(git rev-parse HEAD) # then; git push origin feat:main` (ruling (a): bash runs only `git rev-parse HEAD`), and `case`/`esac` given as aliases in a `$( )` (bash 5.2 stops at a syntax error and runs nothing).
+  - **Bash runs a protected push or a tag write (a push to main, a force push, a plain push on main, a tag push or tag write, read from the stub's record; a `-c` alias is counted as one) and the merged tree allows it: 63 inputs, every one allowed on main too** (the out-of-scope classes: `bash --norc -c`, process substitution in a redirect, brace expansion, `${IFS}`, `trap`, functions, heredoc into a shell, config-file aliases and `--config-env`, and so on). None is allowed by the merged tree and refused on main.
+  - Against the reviewed heads (the reviewer's matrices for the 438 set and x1/x2; a run of this rework's own inputs at the reviewed heads): no input moves from refused to allowed.
+  - keel and the mirror give the same verdict in all 2160 cell pairs.
+- **36 everyday agent commands** outside the probe set, at main, the reviewed heads, the new heads and merged: the reviewed heads' verdict everywhere.
+- **Hooks identical:** `guard-bash.sh` differs between keel and the mirror only in the known comment at lines 1050-1053, at each new head and in the merged trees.
+- **Full selftest, Git Bash, in 4 shards (each check row once, the 8 assertions outside check() in every shard, the hook's stderr read on every block), 0 failed and exit 0 in every shard, no deadline hit, every block names a rule:** the mirror PR-A 1026 check rows, PR-B 1045, merged 1175; keel PR-A 856, PR-B 864, merged 912.
+- **Corpus, the merged trees, every class, both parser modes, 4 workers:** the mirror 616 entries, 1998 hook runs, 0 failed, 46 open (the 36 known gaps and the 5 new open entries for `--config-env` and `-c include.path`, in both modes), exit 0, 915 s. keel 324 entries, 1186 hook runs, 0 failed, 36 open, exit 0, 516 s (keel adds no corpus entries; its rows are one per class).
+- **Not run:** Linux, the python:3.13 container (no Docker for this rework), shellcheck (not installed on this host). CI runs them.
