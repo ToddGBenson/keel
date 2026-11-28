@@ -1454,8 +1454,14 @@ END {
     if (c == "\\" && i < n) { tok = tok substr(s, ++i, 1); have = 1; continue }
     if (c == "$" && d == "'") { ansi(); have = 1; continue }   # TheHub #62332: $'...', its escapes decoded
     if (c == "$" && d == "(") {           # $(...) stays inside its word (round 2)
-      e = 0
+      e = 0; t0 = tok
       for (j = i; i <= n; i++) { c = substr(s, i, 1); if (c == "\005") { i--; break }; tok = tok c; if (c == "(") e++; else if (c == ")" && --e == 0) break }
+      # Third review of #62332: a case pattern ends the count above early (case x in x) ...), and
+      # which ) bash ends the body at cannot be told by pattern. So a body that holds a word spelled
+      # case or esac (as the tag reader rules, in any place and however quoted) is not skipped: the
+      # word ends at its $, and the body is read from its ( on as commands of this text, with no #
+      # after it proved (cf). Reading more commands can only block more.
+      if (substr(s, j + 2, i - j - 1) ~ /(^|[^A-Za-z0-9_])(case|esac)([^A-Za-z0-9_]|$)/) { tok = t0 "$"; i = j; cf = 1; have = 1; continue }
       # Second review of #62332: the parentheses are counted as written, so where the body holds
       # more than plain words (a quote, a backtick, a #, a backslash, a ${ }, a case pattern, a
       # nested ( ), ...), or is left open, its end may be read in the wrong place. No # after it is
@@ -1490,7 +1496,9 @@ END {
     else if (c == "{" && ns && substr(s, i - 1, 1) != "$") cf = 1   # a { inside: bash may count it
     else if (c == "`") { if (ns && st[ns] == "`") ns--; else st[++ns] = c }
     else if (c == "}" || c == "]" || c == ")") {
-      if (ns && st[ns] == ((c == "}") ? "{" : (c == "]") ? "[" : "(")) ns--; else if (ns) cf = 1
+      # Third review of #62332: a closer on an empty stack (one the reader never saw open, as after a
+      # case pattern read as the end of a $( )) marks the reading out of step too.
+      if (ns && st[ns] == ((c == "}") ? "{" : (c == "]") ? "[" : "(")) ns--; else cf = 1
     }
     if (c == " " || c == "\t") { flush(); continue }
     if (c == "&" && d == ">") { c = ">"; i++ }           # TheHub #62332: &> and &>> redirect; they end no command
