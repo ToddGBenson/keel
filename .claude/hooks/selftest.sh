@@ -1072,6 +1072,20 @@ check $'class: PowerShell: a block comment after a quoted word (kept)' allow "$(
 check $'class: PowerShell: a block comment after a quoted word, over lines (kept)' allow "$(pspayload $'Write-Host "a"<#b\ngit tag v1.2.3\n#>')" guard-bash.sh
 check $'class: PowerShell: a block comment at the start of a word, over lines (kept)' allow "$(pspayload $'Write-Host hi <#\ngit tag v1.2.3\n#>')" guard-bash.sh
 check $'class: PowerShell: a block comment after ), over lines (kept)' allow "$(pspayload $'Write-Host (1)<#b\ngit tag v1.2.3\n#>')" guard-bash.sh
+# Review of keel #227 / binnacle #125: a backtick body in a ${ } in "..." (no unescaping there), a ${ } word
+# or an ANSI-C quote in a backtick body. Every input the review found is a block row in the corpus (KB-750..).
+check $'class: a backtick body opened in a ${ } in "...": an escaped quote in it is a character' block "$(payload 'echo "${x:-`echo \"; git tag v1.2.3; echo \"`}"')" guard-bash.sh
+check $'class: the same, the body in single quotes in that ${ }' block "$(payload $'echo "${x:-\'`echo \\"; git tag v1.2.3; echo \\"`\'}"')" guard-bash.sh
+check $'class: the same, in a quoted $( )' block "$(payload 'echo "$(echo "${x:-`echo \"; git tag v1.2.3; echo \"`}")"')" guard-bash.sh
+check $'class: a ${ } word in a backtick body in "...": an escaped quote in it is a quote' block "$(payload $'echo "`echo ${x:-\\"}\\"}\ngit tag v1.2.3\necho \\"${z:-\\"}`"')" guard-bash.sh
+check $'class: an escaped backslash in a ${ } word in a backtick body' block "$(payload 'echo "`echo ${x:-\\"}; git tag v1.2.3; echo \\"}`"')" guard-bash.sh
+check $'class: an escaped backslash in an ANSI-C quote in a backtick body' block "$(payload $'x=`echo $\'\\\\\\\'\ngit tag v1.2.3\necho \'`')" guard-bash.sh
+check $'class: an ANSI-C quote in a backtick body ends at its backtick' block "$(payload $'x=`echo $\'a`; git tag v1.2.3; `\'`')" guard-bash.sh
+check $'class: a backtick body in "${ }", then a feature push (kept)' allow "$(payload 'git commit -m "${msg:-`date +%F`}" && git push origin feature-x')" guard-bash.sh
+check $'class: a quote inside "${ }", then a feature push (kept)' allow "$(payload 'echo "${b:-"feature-x"}"; git push origin feature-x')" guard-bash.sh
+check $'class: a single-quoted default in "${ }", then a feature push (kept)' allow "$(payload $'echo "${x:-\'a b\'}"; git push origin feature-x')" guard-bash.sh
+check $'class: a ${ } word in a backtick body, then a feature push (kept)' allow "$(payload 'echo "`echo ${HOME:-/tmp}`"; git push origin feature-x')" guard-bash.sh
+check $'class: an ANSI-C quote in a backtick body, then a feature push (kept)' allow "$(payload $'echo "`printf $\'a\\tb\'`"; git push origin feature-x')" guard-bash.sh
 echo ""
 echo "guard-write.sh — must BLOCK (AU-9, AIC-5)"
 check "hand-edit generated SARIF" block "$(wpayload 'evidence/142/g4/scan.sarif' 'x')"    guard-write.sh
