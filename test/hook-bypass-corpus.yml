@@ -2795,6 +2795,208 @@ entries:
     command: "echo \"${x:-\\\"`echo \\\"; git tag v1.2.3; echo \\\"`\\\"}\""
     expect: block
     why: "a release tag created in a backtick body opened inside a ${ } inside double quotes, where bash does not unescape \\\" (the reader read it as a quote)"
+  # Old holes the same change closes (the review's, allowed before keel #225 / binnacle #123 too), and more
+  # of the same classes the builder found, POSIX mode included.
+  - id: KB-794
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "x=`echo ${x:-\\\\\"}; git tag v1.2.3; echo \\\\\"}`"
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-795
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo $'\\\\\\'\ngit tag v1.2.3\necho '`\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-796
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo `echo ${x:-\\\\\"}; git tag v1.2.3; echo \\\\\"}`"
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-797
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo ${x:-\\\\'}; git tag v1.2.3; echo \\\\'}`\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-798
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo `echo ${x:-\\\\'}; git tag v1.2.3; echo \\\\'}`"
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-799
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "x=`echo ${x:-\\\\'}; git tag v1.2.3; echo \\\\'}`"
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-800
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"${x:-${y:-`$'\\\\\\'\ngit tag v1.2.3\n${x:-\\\"}${x:-\\'}'`}}\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-801
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: ": \"${x:=`${x:-\\\\\"}\\\\\"; git tag v1.2.3; }: `}\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-802
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"a${x:-b`${x:-\\\"}$'\\\\\\'; git tag v1.2.3 #'$'\\\\'${x:-\\\"}`c}d\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-803
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"${x:-\"`${x:-\\\\\"}\ngit tag v1.2.3\n; \n${x:-\\\\\\\"}${x:-\\\\\"}`\"}\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-804
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"$(echo \"${x:-`$'\\\"'${x:-\\'}${x:-\\\\\"} ; git tag v1.2.3\n${x:-${x:-\\\\\"}`}\")\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-805
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"${x:-`${x:-\\\\'}echo \ngit tag v1.2.3\n${x:-\\\\'}; \n`}\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-806
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "x=`${x:-\\'}$'\\\\''\ngit tag v1.2.3 #}}$'\\'; `"
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-807
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo `${x:-\\\\'}\\\"\ngit tag v1.2.3\n${x:-\\\\'}\\\"${x:-\\\\\\\"} `"
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-808
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"a${x:-b`echo $x$'\\\\\\'; git tag v1.2.3 #${x:- '`c}d\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-809
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo `${x:-\\\\\"}\n${x:-\\\"}\n git tag v1.2.3\n${x:-\"} #; $'`"
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-810
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`${x:-\\\\\\\"}: ${x:-\\\\'}\ngit tag v1.2.3\n${x:-\\'}`\""
+    expect: block
+    why: "a release tag created after a ${ } word or an ANSI-C quote in a backtick body that holds an escaped backslash, which bash unescapes first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-811
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "x=`echo $'a`; git tag v1.2.3; `'`"
+    expect: block
+    why: "a release tag created after an ANSI-C quote in a backtick body that meets the body's closing backtick, where bash ends the body"
+  - id: KB-812
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "x=`echo $'a`\ngit tag v1.2.3\ny=`'`"
+    expect: block
+    why: "the same, the tag command on its own line"
+  - id: KB-813
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "set -o posix\necho \"${x:-`echo \\\"; git tag v1.2.3; echo \\\"`}\""
+    expect: block
+    why: "POSIX mode: a release tag created in a backtick body opened inside a ${ } inside double quotes, where bash does not unescape \\\""
+  - id: KB-814
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "set -o posix\necho \"${x:-'`echo \\\"; git tag v1.2.3; echo \\\"`'}\""
+    expect: block
+    why: "POSIX mode: the same, the body inside single quotes in that ${ }, which are characters in POSIX mode"
+  - id: KB-815
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "set -o posix\necho \"${x:-'}\"; git tag v1.2.3; echo \"'}\""
+    expect: block
+    why: "POSIX mode: a release tag created after a ${ } in double quotes whose single quote is a character, so its } and the closing double quote end the word (a guard: refused at every version so far)"
+  - id: KB-816
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "x=`echo ${x:-'`; git tag v1.2.3; `'}`"
+    expect: block
+    why: "a release tag created between two backticks inside a single quote in a ${ } word in a backtick body, where bash ends the body at the first (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-817
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo ${x:-\\$(git tag v1.2.3)}`\""
+    expect: block
+    why: "a release tag created by an escaped $( in a ${ } word in a backtick body, which bash unescapes into a substitution (allowed before keel #225 / binnacle #123 too)"
+  - id: KB-818
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo ${x:-\\`git tag v1.2.3\\`}`\""
+    expect: block
+    why: "a release tag created by an escaped backtick in a ${ } word in a backtick body, which bash unescapes into a nested body (allowed before keel #225 / binnacle #123 too)"
 
   # ── TheHub #61391: guard-write.sh on every write tool ─────────────────────────
   # guard-write.sh was bound to Write|Edit and read only file_path and content /

@@ -1081,6 +1081,8 @@ check $'class: a ${ } word in a backtick body in "...": an escaped quote in it i
 check $'class: an escaped backslash in a ${ } word in a backtick body' block "$(payload 'echo "`echo ${x:-\\"}; git tag v1.2.3; echo \\"}`"')" guard-bash.sh
 check $'class: an escaped backslash in an ANSI-C quote in a backtick body' block "$(payload $'x=`echo $\'\\\\\\\'\ngit tag v1.2.3\necho \'`')" guard-bash.sh
 check $'class: an ANSI-C quote in a backtick body ends at its backtick' block "$(payload $'x=`echo $\'a`; git tag v1.2.3; `\'`')" guard-bash.sh
+check $'class: POSIX mode: a backtick body in a ${ } in "...", an escaped quote in it is a character' block "$(payload $'set -o posix\necho "${x:-`echo \\"; git tag v1.2.3; echo \\"`}"')" guard-bash.sh
+check $'class: POSIX mode: a single quote in a ${ } in "..." is a character (a guard)' block "$(payload $'set -o posix\necho "${x:-\'}"; git tag v1.2.3; echo "\'}"')" guard-bash.sh
 check $'class: a backtick body in "${ }", then a feature push (kept)' allow "$(payload 'git commit -m "${msg:-`date +%F`}" && git push origin feature-x')" guard-bash.sh
 check $'class: a quote inside "${ }", then a feature push (kept)' allow "$(payload 'echo "${b:-"feature-x"}"; git push origin feature-x')" guard-bash.sh
 check $'class: a single-quoted default in "${ }", then a feature push (kept)' allow "$(payload $'echo "${x:-\'a b\'}"; git push origin feature-x')" guard-bash.sh
