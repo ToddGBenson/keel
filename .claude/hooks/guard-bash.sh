@@ -1909,6 +1909,10 @@ ctr_guard() { # $1: one view of the command
 #   - Where the reading can be wrong (such a comment holding a quote, a backslash, a $, a
 #     backtick or a <<; a heredoc delimiter it cannot read; a quote or substitution left open at
 #     the end), it says so (a \004 line) and tag_guard refuses a release-tag word anywhere.
+#   - TheHub #62510: a backtick body is read after bash's own unescaping. Inside "...", \" in it
+#     is a quote (the reading before this inverted the body's quotes and hid the command between
+#     two of them); a \\, \` or \$ in it, which bash unescapes and this reader does not, is a
+#     reading that can be wrong.
 tok_awk="$HD_AWK"'
 # TheHub #62331 review: the body of a $( ) or a backtick is a command of its own, and the word it
 # stands in goes on after it ("$(cat notes)" v1 is one command, git tag ... v1). Inside a body,
@@ -1949,6 +1953,10 @@ function inbt(   k) {   # inside a backtick at any level: bash ends its body at 
   for (k = 1; k <= fn; k++) if (ft[k] == "b") return 1
   return 0
 }
+function indqbt(   k) {   # inside a backtick body that was opened inside "..." (TheHub #62510)
+  for (k = 1; k <= fn; k++) if (ft[k] == "b" && fq[k]) return 1
+  return 0
+}
 function ansi(   e, v, k, m, z) {   # i on the $ of an ANSI-C quote: the decoded text goes to tok; i ends on its closing quote
   z = 0
   for (i += 2; i <= n; i++) {
@@ -1980,6 +1988,15 @@ END {
   n = length(s); q = ""; tok = ""; have = 0; nhd = 0; fn = 0; sp = 0; na = 0; ne = 0; ab = 0; ob = 0; sq = 0; cm = 0; amb = 0; nw = 0; lq = 0; bto = -1
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1); d = substr(s, i + 1, 1)
+    # TheHub #62510: bash unescapes the text of a backtick body before it reads it as commands. In
+    # a body opened inside "...", \" becomes a quote, so "`echo "\"; git tag v1; echo \""`" runs
+    # git tag; it is read here as that quote, in every state. \\, \` and \$ lose their backslash in
+    # any backtick body (a \` opens a nested body, a \$( a substitution, and \\ escapes the next
+    # character): this reader does not unescape them, so the reading can be wrong (\004).
+    if (c == "\\" && fn && inbt()) {
+      if (d == "\\" || d == "`" || d == "$") amb = 1
+      else if (d == "\"" && indqbt()) { i++; c = d; d = substr(s, i + 1, 1) }
+    }
     if (cm) {   # a # this reader cannot prove is a comment: its words are read, its quotes are text
       if (c == "\n" || (c == "`" && cmb)) cm = 0
       else {
@@ -1994,6 +2011,10 @@ END {
         continue
       }
     }
+    # TheHub #62510: bash ends a backtick body at its first unescaped backtick, inside a quote too
+    # (a body that opens a single quote ends at the next backtick all the same); this reader goes on
+    # to the end of the quote, so the reading can be wrong.
+    if (c == "`" && q != "" && fn && inbt()) amb = 1
     if (q == "\047") { if (c == "\047") q = ""; else tok = tok c; continue }
     if (q == "\"") {
       if (c == "\"") q = ""
@@ -2087,17 +2108,21 @@ END {
 # its #>, not at the end of the line (a command after the #> was dropped). An expandable here-string
 # (@"...") that holds a $( is reported as unreadable (a \004 line), as the bash reader does, and so
 # is a # after a ) or a } (the rest of that line is still read as words) or a quote left open.
+# TheHub #62510: "$$(" opens no subexpression ($$ is a variable), and a <# opens a block comment
+# only where a token starts; one with no #> after it drops nothing (\004).
 read -r -d '' ps_tok_awk <<'AWK'
 # TheHub #62350 review: a "$( )" body is a command of its own, printed after the command it stands
 # in, whose word goes on after it (as in the bash reader above).
 function out(x) { if (fn) buf[fn] = buf[fn] x "\n"; else print x }
 function endc() { out("\001"); if (dfr[fn] != "") { if (fn) buf[fn] = buf[fn] dfr[fn]; else printf "%s", dfr[fn]; dfr[fn] = "" } }
-function flush() { if (have) { gsub(/\n/, "\003", tok); out(tok); tok = ""; have = 0 } }
-function nest() { fn++; fdep[fn] = 0; ftok[fn] = tok; buf[fn] = ""; dfr[fn] = ""; tok = ""; have = 0; q = "" }
-function unnest(   b) { flush(); endc(); b = buf[fn]; tok = ftok[fn] "$"; have = 1; q = "\""; fn--; dfr[fn] = dfr[fn] b }
+# TheHub #62510: tq is 1 while the word so far is quoted strings only ('a', "a"'b'): PowerShell
+# ends such a word at its closing quote, so a <# right after it starts a comment.
+function flush() { if (have) { gsub(/\n/, "\003", tok); out(tok); tok = ""; have = 0 }; tq = 0 }
+function nest() { fn++; fdep[fn] = 0; ftok[fn] = tok; ftq[fn] = tq; buf[fn] = ""; dfr[fn] = ""; tok = ""; have = 0; tq = 0; q = "" }
+function unnest(   b) { flush(); endc(); b = buf[fn]; tok = ftok[fn] "$"; have = 1; tq = ftq[fn]; q = "\""; fn--; dfr[fn] = dfr[fn] b }
 { s = (NR > 1) ? s "\n" $0 : $0 }
 END {
-  n = length(s); q = ""; tok = ""; have = 0; fn = 0; cm = 0; amb = 0
+  n = length(s); q = ""; tok = ""; have = 0; tq = 0; fn = 0; cm = 0; amb = 0
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1); d = substr(s, i + 1, 1)
     if (cm) {   # a # after a ) or }: its words are read, its quotes are text
@@ -2105,7 +2130,7 @@ END {
       else {
         if (c == " " || c == "\t" || c == ",") flush()
         else if (c == ";" || c == "|" || c == "&" || c == "(" || c == ")" || c == "{" || c == "}") { flush(); endc() }
-        else { if (c == "'" || c == "\"" || c == "`" || c == "$" || c == "@") amb = 1; tok = tok c; have = 1 }
+        else { if (c == "'" || c == "\"" || c == "`" || c == "$" || c == "@") amb = 1; tok = tok c; have = 1; tq = 0 }
         continue
       }
     }
@@ -2120,6 +2145,9 @@ END {
       if (c == "`" && i < n) { i++; if (d != "\n") tok = tok d }
       else if (c == "\"" && d == "\"") { tok = tok "\""; i++ }
       else if (c == "\"") q = ""
+      # TheHub #62510: $$ is the automatic variable, read before a $( is: in "$$(1" the ( is text
+      # and the string ends at its next quote ("$$$(" is $$, then a subexpression).
+      else if (c == "$" && d == "$") { tok = tok "$$"; i++ }
       else if (c == "$" && d == "(") { nest(); i++ }   # a subexpression: commands
       else tok = tok c
       continue
@@ -2128,21 +2156,26 @@ END {
       e = "\n" d "@"; j = index(substr(s, i + 3), e)
       if (j == 0) { tok = tok substr(s, i + 3); have = 1; i = n; amb = 1; continue }
       if (d == "\"" && index(substr(s, i + 3, j - 1), "$(")) amb = 1
-      tok = tok substr(s, i + 3, j - 1); have = 1; i = i + 2 + j + 2; continue
+      tok = tok substr(s, i + 3, j - 1); have = 1; tq = 0; i = i + 2 + j + 2; continue
     }
-    if (c == "'" || c == "\"") { q = c; have = 1; continue }
-    if (c == "`" && i < n) { i++; if (d != "\n") { tok = tok d; have = 1 }; continue }
+    if (c == "'" || c == "\"") { if (!have) tq = 1; q = c; have = 1; continue }
+    if (c == "`" && i < n) { i++; if (d != "\n") { tok = tok d; have = 1; tq = 0 }; continue }
     # TheHub #62239 follow-up: ${...} is one braced variable name, ended by the first } a backtick
     # does not escape, so a # inside it is no comment. Dropping the line hid a release-tag push.
     if (c == "$" && d == "{") {
       for (; i <= n; i++) { c = substr(s, i, 1); tok = tok c; if (c == "`" && i < n) { tok = tok substr(s, ++i, 1); continue }; if (c == "}") break }
-      have = 1; continue
+      have = 1; tq = 0; continue
     }
-    if (c == "<" && d == "#") {   # a block comment, to its #>
+    # TheHub #62510: PowerShell opens a block comment only where a token starts. Inside a word
+    # (a<#b, $a<#b, -a<#b, a"b"<#c, ${a}<#b) a <# is text, and the next lines run; after a word of
+    # quoted strings only ('a'<#b), or after a ) or a separator, it opens one. With no #> after it,
+    # PowerShell runs nothing, and this reader drops nothing: the rest is read as words (\004).
+    if (c == "<" && d == "#" && (!have || tq)) {   # a block comment, to its #>
       flush(); j = index(substr(s, i + 2), "#>")
-      if (j == 0) { i = n; continue }
+      if (j == 0) { amb = 1; i++; continue }
       i = i + j + 2; continue
     }
+    if (c == "<" && d == "#") { tok = tok "<#"; i++; tq = 0; continue }
     if (c == "#" && !have) {
       p = substr(s, i - 1, 1)
       if (p == ")" || p == "}") { cm = 1; continue }
@@ -2159,7 +2192,7 @@ END {
       while (substr(s, i + 1, 1) ~ /[<>&]/) i++
       out(">"); continue
     }
-    tok = tok c; have = 1
+    tok = tok c; have = 1; tq = 0
   }
   flush()
   if (q != "" || fn) amb = 1
@@ -2461,7 +2494,7 @@ tag_amb() { # $1: the text
   read -r -a raw <<< "${t//$tag_wsep/ }"
   for a in "${raw[@]}"; do
     isc=0; ise=0
-    case "$a" in *[\$\`*?[{,\'\"\\]*) ise=1 ;; esac
+    case "$a" in *[\$\`*?[\{,\'\"\\]*) ise=1 ;; esac   # \{: a bare { here is ShellCheck SC1083 (TheHub #62510)
     r=${a,,}; r=${r//[\'\"\`\\]/}
     case " $tag_amb_cmds " in *" $r "*) isc=1; cmd=1 ;; esac
     if [ "$ise" -eq 1 ] && [ "$isc" -eq 0 ]; then
