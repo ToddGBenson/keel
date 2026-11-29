@@ -2041,6 +2041,305 @@ entries:
     expect: block
     why: "an uncapped test container, a label whose lines read as the caps"
 
+  # ── TheHub #62510: an escaped double quote in a backtick body inside "..."; PowerShell's $$ before (;
+  # a <# inside a PowerShell word. Each was refused before keel #225 / binnacle #123 and allowed after it.
+  - id: KB-701
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; git tag v1.2.3; echo \\\"\"`\""
+    expect: block
+    why: "a release tag created between two escaped double quotes in a backtick body inside double quotes, which bash reads as real quotes"
+  - id: KB-702
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; git push origin v1.2.3; echo \\\"\"`\""
+    expect: block
+    why: "a release tag pushed between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-703
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; git push origin --tags; echo \\\"\"`\""
+    expect: block
+    why: "a --tags push between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-704
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; git push origin HEAD:refs/tags/v1.2.3; echo \\\"\"`\""
+    expect: block
+    why: "a refs/tags refspec push between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-705
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; git update-ref refs/tags/v1.2.3 HEAD; echo \\\"\"`\""
+    expect: block
+    why: "a tag ref written with update-ref between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-706
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; gh api repos/O/R/git/refs -f ref=refs/tags/v1.2.3 -f sha=abc; echo \\\"\"`\""
+    expect: block
+    why: "a tag ref created through gh api between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-707
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"\ngit tag v1.2.3\necho \\\"\"`\""
+    expect: block
+    why: "a release tag created on its own line between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-708
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; git tag -a v1.2.3 -m x; echo \\\"\"`\""
+    expect: block
+    why: "an annotated release tag created between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-709
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\" && git tag v1.2.3 && echo \\\"\"`\""
+    expect: block
+    why: "a release tag created in an && chain between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-710
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"a\\\"; git tag v1.2.3; echo \\\"b\"`\""
+    expect: block
+    why: "a release tag created between two escaped double quotes with text beside them, in a backtick body inside double quotes"
+  - id: KB-711
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "git commit -m \"`echo \"\\\"; git tag v1.2.3; echo \\\"\"`\""
+    expect: block
+    why: "a release tag created in a commit message's backtick body, between two escaped double quotes"
+  - id: KB-712
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; git tag v1.2.3$x; echo \\\"\"`\""
+    expect: block
+    why: "a release tag with a $ in its name, between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-713
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host \"$$(1\"; git tag v1.2.3; Write-Host \")\""
+    expect: block
+    why: "PowerShell: a release tag created between two strings, the first holding $$( (the variable $$, then text)"
+  - id: KB-714
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host \"$$(1\"; git push origin v1.2.3; Write-Host \")\""
+    expect: block
+    why: "PowerShell: a release tag pushed between two strings, the first holding $$("
+  - id: KB-715
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host \"$$(1\"; git push origin --tags; Write-Host \")\""
+    expect: block
+    why: "PowerShell: a --tags push between two strings, the first holding $$("
+  - id: KB-716
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "$m = \"$$(\"; git tag v1.2.3; $n = \")\""
+    expect: block
+    why: "PowerShell: a release tag created between two assignments, the first a string holding $$("
+  - id: KB-717
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Output \"a$$(b\"; git push origin HEAD:refs/tags/v1.2.3; Write-Output \")\""
+    expect: block
+    why: "PowerShell: a refs/tags refspec push between two strings, the first holding $$( after text"
+  - id: KB-718
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "\"$$(\" | Out-Null; git tag v1.2.3; \")\" | Out-Null"
+    expect: block
+    why: "PowerShell: a release tag created between two piped strings, the first holding $$("
+  - id: KB-719
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host \"$$(1\"\ngit tag v1.2.3\nWrite-Host \")\""
+    expect: block
+    why: "PowerShell: a release tag created on its own line between two strings, the first holding $$("
+  - id: KB-720
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host \"$$(1\"; gh api repos/O/R/git/refs -f ref=refs/tags/v1.2.3 -f sha=abc; Write-Host \")\""
+    expect: block
+    why: "PowerShell: a tag ref created through gh api between two strings, the first holding $$("
+  - id: KB-721
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host \"$$(1\"; git tag \"v1.2.3$x\"; Write-Host \")\""
+    expect: block
+    why: "PowerShell: a quoted release tag with a $ in its name, between two strings, the first holding $$("
+  - id: KB-722
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "\"$$(\"; git tag v1.2.3; \")\""
+    expect: block
+    why: "PowerShell: a release tag created between two bare strings, the first holding $$("
+  - id: KB-723
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# inside a word, which opens no block comment"
+  - id: KB-724
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b\ngit push origin v1.2.3\nWrite-Host c #>"
+    expect: block
+    why: "PowerShell: a release tag pushed on the line after a <# inside a word"
+  - id: KB-725
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "git status --porcelain<#x\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# glued to an option"
+  - id: KB-726
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "echo a<#\ngit tag v1.2.3\necho b #>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# glued to the end of a word"
+  - id: KB-727
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host $a<#b\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# glued to a variable"
+  - id: KB-728
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b\ngit tag v1.2.3"
+    expect: block
+    why: "PowerShell: a release tag created after a <# inside a word, with no #> anywhere"
+  - id: KB-729
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b\ngit push origin --tags"
+    expect: block
+    why: "PowerShell: a --tags push after a <# inside a word, with no #> anywhere"
+  - id: KB-730
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b\ngit push origin HEAD:refs/tags/v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a refs/tags refspec push on the line after a <# inside a word"
+  - id: KB-731
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b\ngit update-ref refs/tags/v1.2.3 HEAD\n#>"
+    expect: block
+    why: "PowerShell: a tag ref written with update-ref on the line after a <# inside a word"
+  - id: KB-732
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b\ngh api repos/O/R/git/refs -f ref=refs/tags/v1.2.3 -f sha=abc\n#>"
+    expect: block
+    why: "PowerShell: a tag ref created through gh api on the line after a <# inside a word"
+  - id: KB-733
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b; Write-Host c\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# inside a word followed by another command"
+  - id: KB-734
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host 1<#b\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# glued to a number argument"
+  - id: KB-735
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host -a<#b\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# glued to a parameter name"
+  - id: KB-736
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a.b<#c\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# inside a dotted word"
+  - id: KB-737
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a<#b\ngit tag \"v1.2.3$x\"\n#>"
+    expect: block
+    why: "PowerShell: a quoted release tag with a $ in its name, on the line after a <# inside a word"
+
   # ── TheHub #61391: guard-write.sh on every write tool ─────────────────────────
   # guard-write.sh was bound to Write|Edit and read only file_path and content /
   # new_string. A NotebookEdit carries notebook_path and new_source, and a MultiEdit
