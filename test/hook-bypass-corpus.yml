@@ -2340,6 +2340,105 @@ entries:
     expect: block
     why: "PowerShell: a quoted release tag with a $ in its name, on the line after a <# inside a word"
 
+  # TheHub #62510, the same classes: inputs the review's list did not hold (each refused before
+  # keel #225 / binnacle #123, allowed after it, and the shell runs the write).
+  - id: KB-738
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \\\\\"; git tag v1.2.3; echo \\\\\"`\""
+    expect: block
+    why: "a release tag created between two escaped backslashes before quotes in a backtick body inside double quotes, which bash reads as one backslash each"
+  - id: KB-739
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "x=\"`echo \"\\\"; git push origin v1.2.3; echo \\\"\"`\""
+    expect: block
+    why: "a release tag pushed between two escaped double quotes in a backtick body inside a double-quoted assignment"
+  - id: KB-740
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "x=\"`: \"\\\"; git tag v1.2.3; : \\\"\"`\""
+    expect: block
+    why: "a release tag created between two escaped double quotes in a backtick body inside a double-quoted assignment, after :"
+  - id: KB-741
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: ": \"`echo \"\\\"\ngit push origin v1.2.3\n\\\"\"`\""
+    expect: block
+    why: "a release tag pushed on its own line between two escaped double quotes in a backtick body, the argument of :"
+  - id: KB-742
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"| git tag v1.2.3 |echo \\\"\"`\""
+    expect: block
+    why: "a release tag created in a pipeline between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-743
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo \"\\\"; git push --tags; echo \\\"\"`\""
+    expect: block
+    why: "a --tags push with no remote between two escaped double quotes in a backtick body inside double quotes"
+  - id: KB-744
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: Bash
+    command: "echo \"`echo '`\"\ngit tag v1.2.3\necho \"'`\""
+    expect: block
+    why: "a release tag created on the line after a backtick body that bash ends at a backtick inside a single quote"
+  - id: KB-745
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host \"$$$$(1\"; git tag v1.2.3; Write-Host \")\""
+    expect: block
+    why: "PowerShell: a release tag created between two strings, the first holding $$$$( (two $$ variables, then text)"
+  - id: KB-746
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host a\"b\"<#c\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# that follows a quote inside a word"
+  - id: KB-747
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host ${a}<#b\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# glued to a braced variable"
+  - id: KB-748
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host 'a'b<#c\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# inside a word that follows a quoted word"
+  - id: KB-749
+    hook: guard-bash.sh
+    class: release-tag
+    source: TheHub#62510
+    tool: PowerShell
+    command: "Write-Host `a<#b\ngit tag v1.2.3\n#>"
+    expect: block
+    why: "PowerShell: a release tag created on the line after a <# inside a word that starts with an escape"
+
   # ── TheHub #61391: guard-write.sh on every write tool ─────────────────────────
   # guard-write.sh was bound to Write|Edit and read only file_path and content /
   # new_string. A NotebookEdit carries notebook_path and new_source, and a MultiEdit
