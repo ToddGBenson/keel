@@ -56,7 +56,7 @@ fields:
   allow_force_pushes:
     value: false
   required_status_checks:
-    value: [Concourse / keel, agent-review, library-allowlist]
+    value: [Concourse / keel, library-allowlist]
     reason: >-
       TheHub #61778: Concourse judges pull request heads and posts Concourse / keel
       on them, so it is required (with library-allowlist), both pinned to App
@@ -64,7 +64,9 @@ fields:
       independent-review, configure-github.sh's default, is not required; POAM-014
       stays open. A green Concourse / keel can show without the suites having run
       (TheHub #62015).
-      agent-review is added by TheHub #62342 (Enable-AutoMerge-62342.ps1), pinned to
-      the agent-review App: an agent-reviewed PR merges itself
-      (.github/agent-review/agent_review.py). Until the operator applies it, the
-      daily drift check reports this one field.
+      agent-review is NOT declared while it is not live (operator decision
+      2026-12-06): declaring it ahead of the operator's Enable-AutoMerge-62342.ps1
+      kept protection-drift red on that one field every day, and a check that is
+      red on purpose cannot show new drift. It returns to this list, pinned to
+      the agent-review App, in the same change that applies it (TheHub #62342).
+      The job itself moves to binnacle's private pipeline under TheHub #62969.
