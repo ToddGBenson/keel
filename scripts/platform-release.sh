@@ -37,21 +37,46 @@
 #       (docs/compliance/poam.md, POAM-011).
 #
 #   platform-release.sh verify --key --manifest F --bundle B --repo OWNER/REPO --tag TAG
-#                              --git DIR --trusted-ref REF [--tree DIR]
-#       The same, for a KEYED signature (TheHub #62072, 61779): a release
+#                              --git DIR --trusted-ref BRANCH [--tree DIR]
+#       For a KEYED signature (TheHub #62072, #62073, 61779): a release
 #       signed in Concourse with a key held in Vault transit, which has no
-#       OIDC identity for Fulcio to certify. B must verify against the PEM
-#       public key .github/cosign.pub AS COMMITTED ON REF (git show REF:...),
-#       with `cosign verify-blob --key` and no certificate-identity flags: a
-#       key signature carries no certificate to hold them against.
-#       The key is reviewed content on the trusted ref, like
-#       .github/release-floor. It is never taken from the working tree or
-#       from an argument (`--key` takes no value), because whoever runs the
-#       verifier, or whoever pushed the tag, must not choose the key that
-#       checks the signature. No key on REF is a refusal.
-#       The tag, trusted-ref, release-floor and --tree checks are the same
-#       code in both modes; only the signature check differs. Keyless stays
-#       the default.
+#       OIDC identity for Fulcio to certify. The tag, trusted-ref,
+#       release-floor and --tree checks are the same code as keyless. Three
+#       things differ, because a key signature carries no certificate:
+#
+#       1. The key. B must verify against the PEM public key
+#          .github/cosign.pub AS COMMITTED ON BRANCH (git show BRANCH:...),
+#          with `cosign verify-blob --key` and no certificate-identity flags.
+#          The key is reviewed content on the trusted ref, like
+#          .github/release-floor. It is never taken from the working tree or
+#          from an argument (`--key` takes no value), because whoever runs the
+#          verifier, or whoever pushed the tag, must not choose the key that
+#          checks the signature. No key on the branch, or a file there that
+#          is empty or not a PEM public key, is a refusal.
+#
+#       2. What is signed. A keyless certificate names the repository, the
+#          tag and the commit; a key signature names nothing. Signed over the
+#          manifest alone, one bundle verifies for every tag whose tree holds
+#          those bytes (a rollback replayed under a newer tag), and for any
+#          repository sharing the key (TheHub #62072 review). So the signed
+#          bytes are the RELEASE STATEMENT (see `statement` below), which
+#          names the repository, the tag, the tag's commit and the
+#          manifest's sha256, and the verifier REBUILDS it from --repo,
+#          --tag, the commit the tag resolves to and F. It never reads a
+#          statement from the release: a signature made for any other
+#          repository, tag, commit or manifest does not verify.
+#
+#       3. The trusted ref must NAME a branch (main). HEAD is refused: it is
+#          whatever happens to be checked out, and a branch carrying its own
+#          .github/cosign.pub would verify with that key (TheHub #62072
+#          review). Keyless still accepts HEAD; it reads no key from it.
+#
+#       No transparency log is consulted (`--insecure-ignore-tlog=true`): a
+#       keyed release is trusted for the key on the trusted branch and the
+#       statement it signs, not for a public log entry. Whether a signer
+#       uploads to one is the signer's decision, recorded in its own ADR. A
+#       keyed bundle that was logged still verifies; its entry is not read.
+#       Keyless stays the default.
 #
 #       And "on main" is not enough on its own (wave-2 review of #145): main's
 #       history holds release.yml versions that are unsafe to sign from. Before
@@ -62,6 +87,19 @@
 #       repository, see release_floor() below). A shallow clone is refused, not
 #       skipped, and upstream keel is always held to its own floor.
 #
+#   platform-release.sh statement --manifest F --repo OWNER/REPO --tag TAG --git DIR --out OUT
+#       Write the release statement a keyed signer signs (TheHub #62073):
+#
+#           platform-release-statement/v1
+#           repo: <OWNER/REPO, lowercased: GitHub names are case-insensitive>
+#           tag: <TAG>
+#           commit: <the 40-hex commit refs/tags/TAG resolves to in DIR>
+#           manifest-sha256: <sha256 of F's bytes>
+#
+#       Five lines, LF endings, nothing else. The commit is read from DIR,
+#       never given, so a signer cannot name a commit the tag is not on.
+#       `verify --key` builds the bytes it checks with the same function.
+#
 # Every refusal exits 1 and says which check refused. There is no warn-only
 # mode: a signature nobody is made to fail on is decoration.
 set -euo pipefail
@@ -70,6 +108,9 @@ ISSUER="https://token.actions.githubusercontent.com"
 WORKFLOW_PATH=".github/workflows/release.yml"
 # The keyed mode's public key, read only from the trusted ref (TheHub #62072).
 KEY_PATH=".github/cosign.pub"
+# The first line of the keyed mode's signed bytes (TheHub #62073). A changed format gets a new
+# version; this one never changes, or bytes signed with one meaning would verify with another.
+STATEMENT_FORMAT="platform-release-statement/v1"
 
 # The release floor: af878f1 (#143, TheHub #60935), the first commit on main
 # whose release.yml has authorize-release (G5, refusing a run with no recorded
@@ -314,6 +355,58 @@ PY
   [ -s "$out" ] || die "no tracked platform-owned files; nothing to sign"
 }
 
+# The keyed mode's signed bytes (TheHub #62073; see `statement` in the header). One function
+# for the signer (`statement`) and the verifier (`verify --key`), so the two cannot disagree.
+# Every field is checked before it is written: none may carry a line break, so no value can add
+# a line, or a field, to the statement.
+write_statement() { # $1 manifest, $2 OWNER/REPO, $3 tag, $4 the tag's commit, $5 out-file
+  local manifest=$1 repo=$2 tag=$3 commit=$4 out=$5 digest
+  [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] \
+    || die "'${repo}' is not OWNER/REPO (letters, digits, '.', '_' and '-' only)"
+  git check-ref-format "refs/tags/${tag}" \
+    || die "'${tag}' is not a valid tag name"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] \
+    || die "'${commit}' is not a 40-character commit sha"
+  [ -s "$manifest" ] || die "no manifest at '${manifest}'; nothing to state"
+  # Python, as for the manifest, so the digest is the same on every machine; written with no
+  # newline, so Windows text mode cannot add a CR to it.
+  digest="$(python -c 'import hashlib, sys
+sys.stdout.write(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$manifest" | tr -d '\r')" \
+    || die "cannot hash the manifest at ${manifest}"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "the manifest's sha256 came out as '${digest}', not 64 hex digits"
+  printf '%s\nrepo: %s\ntag: %s\ncommit: %s\nmanifest-sha256: %s\n' \
+    "$STATEMENT_FORMAT" "$(printf '%s' "$repo" | tr 'A-Z' 'a-z')" "$tag" "$commit" "$digest" > "$out" \
+    || die "cannot write the release statement to ${out}"
+}
+
+statement() {
+  local manifest="" repo="" tag="" gitdir="" out="" commit
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --manifest) manifest="${2:-}"; shift 2 ;;
+      --repo)     repo="${2:-}";     shift 2 ;;
+      --tag)      tag="${2:-}";      shift 2 ;;
+      --git)      gitdir="${2:-}";   shift 2 ;;
+      --out)      out="${2:-}";      shift 2 ;;
+      *) die "unknown argument '$1'" ;;
+    esac
+  done
+  [ -n "$repo" ] || die "statement: --repo OWNER/REPO is required: the statement names it"
+  [ -n "$tag" ]  || die "statement: --tag is required: the statement names it"
+  [ -n "$manifest" ] && [ -s "$manifest" ] || die "statement: no manifest at '${manifest}'; nothing to state"
+  [ -n "$gitdir" ] || die "statement: --git DIR is required: the tag's commit is read from it, never given"
+  [ -n "$out" ]    || die "statement: --out FILE is required"
+  commit="$(git -C "$gitdir" rev-parse --verify --quiet "refs/tags/${tag}^{commit}")" \
+    || die "statement: tag ${tag} is not in the repository at ${gitdir}"
+  write_statement "$manifest" "$repo" "$tag" "$commit" "$out"
+  echo "statement: ${repo} ${tag} at ${commit}, manifest $(sed -n 's/^manifest-sha256: //p' "$out")"
+}
+
+# Temporary files, removed however the script exits (a refusal included).
+TMPFILES=()
+cleanup() { [ "${#TMPFILES[@]}" -eq 0 ] || rm -f "${TMPFILES[@]}"; }
+trap cleanup EXIT
+
 # Keyless (the default): a Fulcio certificate for release.yml on the tag.
 verify_keyless() { # $1 bundle, $2 manifest, $3 OWNER/REPO, $4 tag, $5 tag's commit
   local bundle=$1 manifest=$2 repo=$3 tag=$4 commit=$5
@@ -336,26 +429,37 @@ verify_keyless() { # $1 bundle, $2 manifest, $3 OWNER/REPO, $4 tag, $5 tag's com
   echo "signature: ok (${identity} at ${commit})"
 }
 
-# Keyed (--key): the public key committed on the trusted ref, nowhere else.
-KEYFILE=""
-verify_keyed() { # $1 bundle, $2 manifest, $3 git dir, $4 trusted ref name, $5 its commit
-  local bundle=$1 manifest=$2 gitdir=$3 trusted=$4 trusted_sha=$5 first
+# Keyed (--key): the public key committed on the trusted ref, nowhere else, checked over the
+# release statement REBUILT here (TheHub #62073), never over one read from the release.
+verify_keyed() { # $1 bundle, $2 manifest, $3 git dir, $4 trusted ref name, $5 its commit,
+                 # $6 OWNER/REPO, $7 tag, $8 the tag's commit
+  local bundle=$1 manifest=$2 gitdir=$3 trusted=$4 trusted_sha=$5 repo=$6 tag=$7 commit=$8
+  local first keyfile statement
   git -C "$gitdir" cat-file -e "${trusted_sha}:${KEY_PATH}" 2>/dev/null \
     || die "--key: ${KEY_PATH} is not committed on the trusted ref ${trusted} (${trusted_sha}); the key is read from there only, never from the working tree or an argument. Commit it through a reviewed PR"
-  KEYFILE="$(mktemp)"
-  trap 'rm -f "$KEYFILE"' EXIT
-  git -C "$gitdir" show "${trusted_sha}:${KEY_PATH}" > "$KEYFILE" \
+  keyfile="$(mktemp)"
+  TMPFILES+=("$keyfile")
+  git -C "$gitdir" show "${trusted_sha}:${KEY_PATH}" > "$keyfile" \
     || die "--key: cannot read ${KEY_PATH} on the trusted ref"
-  first="$(grep -v '^[[:space:]]*$' "$KEYFILE" | head -n 1 | tr -d '\r')"
+  # The first non-blank line. Not `grep -v ... | head`: on an empty or blank file grep exits 1,
+  # and pipefail made that a silent exit with no REFUSED line (TheHub #62072 review nit).
+  first="$(sed -n '/[^[:space:]]/{p;q;}' "$keyfile" | tr -d '\r')"
   [ "$first" = "-----BEGIN PUBLIC KEY-----" ] \
-    || die "--key: ${KEY_PATH} on the trusted ref is not a PEM public key (its first line is not -----BEGIN PUBLIC KEY-----)"
+    || die "--key: ${KEY_PATH} on the trusted ref is empty or not a PEM public key (its first line is not -----BEGIN PUBLIC KEY-----)"
+  statement="$(mktemp)"
+  TMPFILES+=("$statement")
+  write_statement "$manifest" "$repo" "$tag" "$commit" "$statement"
+  # --insecure-ignore-tlog=true: keyed releases are not logged publicly, and a log entry is not
+  # what they are trusted for (header). Without it cosign 3 also fetches Sigstore's TUF root
+  # before it will check a key signature at all.
   if ! cosign verify-blob \
         --bundle "$bundle" \
-        --key "$KEYFILE" \
-        "$manifest"; then
-    die "signature does not verify against ${KEY_PATH} on ${trusted} (${trusted_sha:0:12})"
+        --key "$keyfile" \
+        --insecure-ignore-tlog=true \
+        "$statement"; then
+    die "signature does not verify against ${KEY_PATH} on ${trusted} (${trusted_sha:0:12}) for the statement ${repo} ${tag} at ${commit:0:12}: a signature made for another repository, tag, commit or manifest is refused"
   fi
-  echo "signature: ok (key ${KEY_PATH} on ${trusted} at ${trusted_sha:0:12})"
+  echo "signature: ok (key ${KEY_PATH} on ${trusted} at ${trusted_sha:0:12}, over the statement ${repo} ${tag} at ${commit:0:12})"
 }
 
 verify() {
@@ -381,6 +485,12 @@ verify() {
   [ -n "$bundle" ] && [ -s "$bundle" ] || die "UNSIGNED: no signature bundle at '${bundle}' for ${repo}@${tag}"
   [ -n "$gitdir" ] || die "--git DIR is required: the repository the tag is resolved in"
   [ -n "$trusted" ] || die "--trusted-ref REF is required (main): a tag alone does not say which release.yml signed"
+  # Keyed mode reads the KEY from the trusted ref, so the ref must name a branch (TheHub #62072
+  # review, #62073). HEAD is whatever is checked out: a branch carrying its own .github/cosign.pub
+  # would verify with it.
+  if [ "$keyed" -eq 1 ] && [ "$trusted" = "HEAD" ]; then
+    die "--key: --trusted-ref HEAD is refused: the key is read from the trusted ref, and HEAD is whatever is checked out (a branch carrying its own ${KEY_PATH} would verify with that key). Name the branch: --trusted-ref main"
+  fi
 
   # The tag's commit, and that it is on the trusted ref. Before cosign: a
   # valid signature from an unreviewed workflow is still refused.
@@ -404,7 +514,7 @@ verify() {
   # The only step that differs between the modes. Everything above and below
   # it is shared.
   if [ "$keyed" -eq 1 ]; then
-    verify_keyed "$bundle" "$manifest" "$gitdir" "$trusted" "$trusted_sha"
+    verify_keyed "$bundle" "$manifest" "$gitdir" "$trusted" "$trusted_sha" "$repo" "$tag" "$commit"
   else
     verify_keyless "$bundle" "$manifest" "$repo" "$tag" "$commit"
   fi
@@ -425,7 +535,8 @@ verify() {
 }
 
 case "${1:-}" in
-  manifest) [ -n "${2:-}" ] || die "usage: $0 manifest <out-file>"; write_manifest "$2" ;;
-  verify)   shift; verify "$@" ;;
-  *) die "usage: $0 manifest <out-file> | verify [--key] --manifest F --bundle B --repo OWNER/REPO --tag TAG --git DIR --trusted-ref REF [--tree DIR]" ;;
+  manifest)  [ -n "${2:-}" ] || die "usage: $0 manifest <out-file>"; write_manifest "$2" ;;
+  statement) shift; statement "$@" ;;
+  verify)    shift; verify "$@" ;;
+  *) die "usage: $0 manifest <out-file> | statement --manifest F --repo OWNER/REPO --tag TAG --git DIR --out OUT | verify [--key] --manifest F --bundle B --repo OWNER/REPO --tag TAG --git DIR --trusted-ref REF [--tree DIR]" ;;
 esac

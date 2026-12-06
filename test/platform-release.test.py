@@ -24,7 +24,15 @@ PATH, so what is tested is the script's own decisions:
   * verify --key (TheHub #62072) checks the bundle against the PEM key
     .github/cosign.pub committed on the trusted ref, with no certificate flags,
     refuses a wrong key, a key only in the working tree and a key given as an
-    argument, and runs the same tag, floor and tree checks; keyless is unchanged.
+    argument, and runs the same tag, floor and tree checks; keyless is unchanged;
+  * verify --key (TheHub #62073) checks the signature over the RELEASE
+    STATEMENT it rebuilds (repo, tag, the tag's commit, the manifest's sha256),
+    which `statement` writes for the signer: one bundle replayed under a second
+    tag on the same commit, a later tag (rollback), another repository, or made
+    over the bare manifest is refused. Here cosign is a stub whose "signature"
+    is the key's and the signed bytes' sha256, so it binds both as a real one
+    does. Keyed mode refuses --trusted-ref HEAD (a branch carrying its own key),
+    an empty or blank key file with a REFUSED line, and --key=PATH / --key --.
 
 PLATFORM-OWNED (platform/MANIFEST.yml), so it reads only platform-owned files.
 The tests of ci/scripts/supply-chain.sh and .github/workflows/release.yml,
@@ -34,6 +42,7 @@ able to edit the test that asserts on them (review of #145, finding 3).
 
     python test/platform-release.test.py
 """
+import hashlib
 import os
 import re
 import shutil
@@ -628,38 +637,75 @@ try:
     check("verify: no cosign installed -> refused, not passed",
           rc == 1 and "cosign is not installed" in log, log)
 
-    # ── TheHub #62072: verify --key, the public key read from the trusted ref ─
-    print("platform-release.sh verify --key")
+    # ── TheHub #62072, #62073: verify --key, the public key read from the trusted ref ─
+    print("platform-release.sh statement / verify --key")
     good_pem = "-----BEGIN PUBLIC KEY-----\nR09PRC1LRVktRk9SLVRIRS1URVNU\n-----END PUBLIC KEY-----\n"
     wrong_pem = "-----BEGIN PUBLIC KEY-----\nV1JPTkctS0VZLUZPUi1USEUtVEVTVA==\n-----END PUBLIC KEY-----\n"
     good_key = tmp / "good.pub"
     good_key.write_text(good_pem, encoding="utf-8", newline="\n")
     key_copy = tmp / "cosign-key-seen.pub"
     key_path_log = tmp / "cosign-key-path.txt"
+    blob_copy = tmp / "cosign-blob-seen.txt"
+    stmt = tmp / "statement.txt"
+
+    def stub_sig(key_text: str, blob: bytes) -> str:
+        """The stub's 'signature': the key's sha256 and the signed bytes' sha256. Like a
+        real one it verifies only for that key over exactly those bytes, so a bundle made
+        for one statement fails for any other (TheHub #62073)."""
+        return (f"stub-sig {hashlib.sha256(key_text.encode('utf-8')).hexdigest()} "
+                f"{hashlib.sha256(blob).hexdigest()}\n")
 
     def key_stub():
-        """A cosign that records its argv and the key it was handed, and verifies
-        a --key signature only when that key is good_key (a keyless call passes)."""
+        """A cosign that records its argv, the key and the bytes it was asked to check, and
+        whose verify-blob --key passes only when the bundle is stub_sig(that key, those
+        bytes). A keyless call passes."""
         write_exec(stubs / "cosign",
                    "#!/usr/bin/env bash\n"
                    'if [ "${1:-}" = "version" ]; then echo "cosign-stub"; exit 0; fi\n'
                    f'printf "%s\\n" "$@" > "{argv.as_posix()}"\n'
-                   'key=""; prev=""\n'
-                   'for a in "$@"; do [ "$prev" = "--key" ] && key="$a"; prev="$a"; done\n'
+                   'key=""; bundle=""; prev=""; last=""\n'
+                   'for a in "$@"; do\n'
+                   '  case "$prev" in --key) key="$a" ;; --bundle) bundle="$a" ;; esac\n'
+                   '  prev="$a"; last="$a"\n'
+                   'done\n'
                    'if [ -n "$key" ]; then\n'
                    f'  printf "%s" "$key" > "{key_path_log.as_posix()}"\n'
                    f'  cp "$key" "{key_copy.as_posix()}"\n'
-                   f'  cmp -s "$key" "{good_key.as_posix()}" || exit 1\n'
+                   f'  cp "$last" "{blob_copy.as_posix()}"\n'
+                   '  want="stub-sig $(sha256sum < "$key" | cut -d" " -f1) $(sha256sum < "$last" | cut -d" " -f1)"\n'
+                   '  [ "$(cat "$bundle")" = "$want" ] || exit 1\n'
                    'fi\n'
                    "exit 0\n")
 
-    def verify_key(git_dir, tag="v1.2.0", trusted="main", tree_dir=None, key_args=("--key",)):
-        for f in (argv, key_copy, key_path_log):
+    def statement(git_dir, tag="v1.2.0", repo="owner/keel", extra=()):
+        """Run the REAL `statement`; its rc, its output and the bytes it wrote (or None)."""
+        if stmt.exists():
+            stmt.unlink()
+        args = [script.as_posix(), "statement", "--manifest", out.as_posix(), "--repo", repo,
+                "--tag", tag, "--out", stmt.as_posix(), *extra]
+        if "--no-git" not in extra:
+            args += ["--git", git_dir.as_posix()]
+        args = [a for a in args if a != "--no-git"]
+        rc, log = bash(args, cwd=tmp)
+        return rc, log, (stmt.read_bytes() if stmt.exists() else None)
+
+    def signed(git_dir, name, tag="v1.2.0", repo="owner/keel", key_text=good_pem):
+        """A bundle the stub accepts for exactly this repository, tag and key: the statement
+        `statement` writes for them, signed. On a script with no `statement`, a bundle over
+        nothing, so the checks that need it fail instead of the run crashing."""
+        _, _, st = statement(git_dir, tag=tag, repo=repo)
+        b = tmp / name
+        b.write_text(stub_sig(key_text, st or b""), encoding="utf-8", newline="\n")
+        return b
+
+    def verify_key(git_dir, bundle_file, tag="v1.2.0", trusted="main", tree_dir=None,
+                   key_args=("--key",), repo="owner/keel"):
+        for f in (argv, key_copy, key_path_log, blob_copy):
             if f.exists():
                 f.unlink()
         key_stub()
         args = [script.as_posix(), "verify", *key_args, "--manifest", out.as_posix(),
-                "--bundle", bundle.as_posix(), "--repo", "owner/keel", "--tag", tag,
+                "--bundle", bundle_file.as_posix(), "--repo", repo, "--tag", tag,
                 "--git", git_dir.as_posix(), "--trusted-ref", trusted]
         if tree_dir is not None:
             args += ["--tree", tree_dir.as_posix()]
@@ -667,7 +713,11 @@ try:
         return rc, log, (argv.read_text(encoding="utf-8").splitlines() if argv.exists() else None)
 
     # A clone whose main carries .github/cosign.pub (the good key), plus branches for the
-    # other cases. All of them hold the fixture's floor (main_sha) and the three tags.
+    # other cases. All of them hold the fixture's floor (main_sha) and the three tags. For
+    # TheHub #62073 also: v1.2.1, a SECOND tag on v1.2.0's commit; v1.3.0, a later commit on
+    # main whose platform files are v1.2.0's (a rollback's shape: the same manifest under a
+    # newer tag); `empty` and `blank`, whose key file is empty or only whitespace; and
+    # `rogue`, a branch carrying its OWN key.
     keyed = tmp / "keyed"
     subprocess.run(["git", "clone", "-q", tree.as_posix(), keyed.as_posix()], check=True)
     kd = git_cmd(keyed)
@@ -679,9 +729,11 @@ try:
 
     def commit_key(branch, text):
         subprocess.run([*kd, "checkout", "-q", "-B", branch, "main"], check=True)
+        pub.parent.mkdir(parents=True, exist_ok=True)
         pub.write_text(text, encoding="utf-8", newline="\n")
         subprocess.run([*kd, "add", "-A"], check=True)
-        subprocess.run([*kd, "commit", "-q", "-m", f"{branch}: .github/cosign.pub"], check=True)
+        subprocess.run([*kd, "commit", "-q", "--allow-empty", "-m", f"{branch}: .github/cosign.pub"],
+                       check=True)
         subprocess.run([*kd, "checkout", "-q", "main"], check=True)
 
     commit_key("rotated", wrong_pem)
@@ -691,17 +743,60 @@ try:
     priv_marker = "ENCRYPTED SIGSTORE " + "PRIVATE" + " KEY"
     commit_key("privkey", "-----BEGIN " + priv_marker + "-----\nc2VjcmV0\n"
                           "-----END " + priv_marker + "-----\n")
+    commit_key("empty", "")
+    commit_key("blank", "\n   \n\t\n")
+    pub.parent.mkdir(parents=True, exist_ok=True)
     pub.write_text(good_pem, encoding="utf-8", newline="\n")
     subprocess.run([*kd, "add", "-A"], check=True)
     subprocess.run([*kd, "commit", "-q", "-m", "main: .github/cosign.pub"], check=True)
+    commit_key("rogue", wrong_pem)
+    subprocess.run([*kd, "tag", "v1.2.1", "v1.2.0^{commit}"], check=True)
+    subprocess.run([*kd, "tag", "v1.3.0", "main"], check=True)
+    v130_sha = rev(keyed, "v1.3.0^{commit}")
 
-    rc, log, called = verify_key(keyed)
-    check("verify --key: a bundle that verifies against the trusted ref's key -> passes",
-          rc == 0 and "signature: ok (key .github/cosign.pub on main" in log, log)
+    # `statement`: what a keyed signer signs.
+    rc, log, st = statement(keyed, repo="Owner/Keel")
+    lines = (st or b"").split(b"\n")
+    check("statement: exits 0 and writes five LF-terminated lines, no CR",
+          rc == 0 and st is not None and st.endswith(b"\n") and len(lines) == 6 and lines[5] == b""
+          and b"\r" not in st, log)
+    check("statement: the exact format, repository lowercased, the commit read from the repository",
+          lines[:5] == [b"platform-release-statement/v1", b"repo: owner/keel", b"tag: v1.2.0",
+                        f"commit: {main_sha}".encode(),
+                        f"manifest-sha256: {hashlib.sha256(out.read_bytes()).hexdigest()}".encode()],
+          repr(st))
+    rc, log, st2 = statement(keyed, tag="v1.3.0")
+    check("statement: a later tag names ITS commit",
+          rc == 0 and st2 is not None and f"commit: {v130_sha}".encode() in st2, log)
+    rc, log, st = statement(keyed, tag="v9.9.9")
+    check("statement: a tag not in the repository -> refused, nothing written",
+          rc == 1 and "not in the repository" in log and st is None, log)
+    rc, log, st = statement(keyed, repo="owner/keel\nrepo: evil/repo")
+    check("statement: a repository with a line break (an injected field) -> refused",
+          rc == 1 and "not OWNER/REPO" in log and st is None, log)
+    rc, log, st = statement(keyed, repo="owner")
+    check("statement: a repository that is not OWNER/REPO -> refused",
+          rc == 1 and "not OWNER/REPO" in log and st is None, log)
+    rc, log, st = statement(keyed, extra=("--no-git",))
+    check("statement: no --git -> refused (the commit is read, never given)",
+          rc == 1 and "--git" in log and st is None, log)
+    rc, log, st = statement(keyed, extra=("--commit", main_sha))
+    check("statement: a commit cannot be given -> refused as an unknown argument",
+          rc == 1 and "unknown argument" in log and st is None, log)
+
+    good = signed(keyed, "good-v1.2.0.json")
+    rc, log, called = verify_key(keyed, good)
+    check("verify --key: a bundle over the statement, against the trusted ref's key -> passes",
+          rc == 0 and "signature: ok (key .github/cosign.pub on main" in log
+          and "over the statement owner/keel v1.2.0" in log, log)
     called = called or []
-    check("verify --key: cosign verify-blob --key runs, over the bundle and the manifest",
+    check("verify --key: cosign verify-blob --key runs over the bundle, with --insecure-ignore-tlog=true",
           called[:1] == ["verify-blob"] and flag(called, "--key") is not None
-          and flag(called, "--bundle") == bundle.as_posix() and called[-1:] == [out.as_posix()], str(called))
+          and flag(called, "--bundle") == good.as_posix()
+          and "--insecure-ignore-tlog=true" in called, str(called))
+    check("verify --key: cosign checks the REBUILT statement, not the manifest",
+          called[-1:] != [out.as_posix()] and blob_copy.exists()
+          and blob_copy.read_bytes() == (statement(keyed)[2] or b"?"), str(called))
     check("verify --key: cosign is handed the key committed on the trusted ref",
           key_copy.exists() and key_copy.read_text(encoding="utf-8") == good_pem)
     check("verify --key: no certificate-identity or issuer flag in keyed mode",
@@ -709,41 +804,98 @@ try:
     seen = key_path_log.read_text(encoding="utf-8") if key_path_log.exists() else ""
     check("verify --key: the key is a temporary copy, removed when the verifier exits",
           bool(seen) and not Path(seen).exists() and Path(seen) != pub, seen)
+    check("verify --key: the rebuilt statement is a temporary file, removed when the verifier exits",
+          bool(called) and not Path(called[-1]).exists(), str(called))
 
-    rc, log, called = verify_key(keyed, trusted="rotated")
+    # The binding (TheHub #62073): the SAME bundle, presented for anything but what it signed.
+    rc, log, called = verify_key(keyed, good, tag="v1.2.1")
+    check("verify --key: the same bundle under a SECOND TAG on the same commit -> refused",
+          rc == 1 and "does not verify" in log and called is not None, log)
+    rc, log, _ = verify_key(keyed, signed(keyed, "good-v1.2.1.json", tag="v1.2.1"), tag="v1.2.1")
+    check("verify --key: ... while that tag's own bundle passes (guard: the refusal is the binding)",
+          rc == 0, log)
+    rc, log, called = verify_key(keyed, good, tag="v1.3.0")
+    check("verify --key: the same bundle under a LATER tag with the same platform files (rollback) -> refused",
+          rc == 1 and "does not verify" in log and called is not None, log)
+    rc, log, called = verify_key(keyed, good, repo="other/keel")
+    check("verify --key: the same bundle for ANOTHER REPOSITORY sharing the key -> refused",
+          rc == 1 and "does not verify" in log and called is not None, log)
+    rc, log, _ = verify_key(keyed, good, repo="Owner/KEEL")
+    check("verify --key: the repository's case does not matter (GitHub names are case-insensitive)",
+          rc == 0, log)
+    # The attack as it stood before #62073: ONE bundle over the bare manifest, the format
+    # #62072 verified, presented for v1.2.0 and then replayed. Each must be refused; against
+    # the #62072 script every one of these verified.
+    bare = tmp / "bare-manifest.json"
+    bare.write_text(stub_sig(good_pem, out.read_bytes()), encoding="utf-8", newline="\n")
+    for tag, repo, what in (("v1.2.0", "owner/keel", "as signed"),
+                            ("v1.2.1", "owner/keel", "replayed under a SECOND TAG on the same commit"),
+                            ("v1.3.0", "owner/keel", "replayed under a LATER tag (rollback)"),
+                            ("v1.2.0", "other/keel", "replayed for ANOTHER REPOSITORY")):
+        rc, log, called = verify_key(keyed, bare, tag=tag, repo=repo)
+        check(f"verify --key: a bundle over the bare manifest (no repo, tag or commit in it), {what} -> refused",
+              rc == 1 and "does not verify" in log and called is not None, log)
+
+    # The trusted ref must NAME a branch (TheHub #62072 review, #62073).
+    rc, log, called = verify_key(keyed, good, trusted="HEAD")
+    check("verify --key: --trusted-ref HEAD -> refused before cosign, though HEAD is main here",
+          rc == 1 and "--trusted-ref HEAD is refused" in log and called is None, log)
+    rogue_bundle = signed(keyed, "rogue-v1.2.0.json", key_text=wrong_pem)
+    subprocess.run([*kd, "checkout", "-q", "rogue"], check=True)
+    rc, log, called = verify_key(keyed, rogue_bundle, trusted="HEAD")
+    check("verify --key: a checked-out branch carrying its OWN key, --trusted-ref HEAD -> refused before cosign",
+          rc == 1 and "--trusted-ref HEAD is refused" in log and called is None, log)
+    rc, log, called = verify_key(keyed, rogue_bundle, trusted="main")
+    check("verify --key: ... and with --trusted-ref main, main's key rejects that branch's signature",
+          rc == 1 and "does not verify against .github/cosign.pub on main" in log and called is not None, log)
+    subprocess.run([*kd, "checkout", "-q", "main"], check=True)
+    rc, log, _ = verify(bundle.as_posix(), trusted="HEAD")
+    check("verify (keyless): --trusted-ref HEAD is still accepted (guard: it reads no key)",
+          rc == 0, log)
+
+    rc, log, called = verify_key(keyed, good, trusted="rotated")
     check("verify --key: a WRONG key on the trusted ref -> refused (cosign rejects the signature)",
           rc == 1 and "does not verify against .github/cosign.pub" in log and called is not None, log)
+
+    for branch in ("empty", "blank"):
+        rc, log, called = verify_key(keyed, good, trusted=branch)
+        check(f"verify --key: an {branch} .github/cosign.pub on the trusted ref -> REFUSED, with the reason",
+              rc == 1 and "REFUSED:" in log and "empty or not a PEM public key" in log
+              and called is None, log)
 
     # The key exists only in the working tree (written, even staged, never committed on main).
     wt_key = tree / ".github" / "cosign.pub"
     wt_key.write_text(good_pem, encoding="utf-8", newline="\n")
     subprocess.run(["git", "-C", str(tree), "add", ".github/cosign.pub"], check=True)
-    rc, log, called = verify_key(tree)
+    rc, log, called = verify_key(tree, good)
     check("verify --key: a key only in the WORKING TREE -> refused (read from the trusted ref only)",
           rc == 1 and "not committed on the trusted ref" in log, log)
     check("verify --key: ... refused before cosign", called is None, str(called))
     subprocess.run(["git", "-C", str(tree), "rm", "-q", "--cached", ".github/cosign.pub"], check=True)
     wt_key.unlink()
 
-    rc, log, called = verify_key(keyed, key_args=("--key", good_key.as_posix()))
-    check("verify --key PATH: the key cannot be an argument -> refused, cosign never called",
-          rc == 1 and "unknown argument" in log and called is None, log)
+    for key_args, what in ((("--key", good_key.as_posix()), "--key PATH"),
+                           ((f"--key={good_key.as_posix()}",), "--key=PATH"),
+                           (("--key", "--"), "--key --")):
+        rc, log, called = verify_key(keyed, good, key_args=key_args)
+        check(f"verify {what}: the key cannot be an argument -> refused, cosign never called",
+              rc == 1 and "unknown argument" in log and called is None, log)
 
-    rc, log, called = verify_key(keyed, trusted="privkey")
+    rc, log, called = verify_key(keyed, good, trusted="privkey")
     check("verify --key: a trusted-ref .github/cosign.pub that is not a PEM public key -> refused",
           rc == 1 and "not a PEM public key" in log and called is None, log)
 
     # The shared path: the tag, trusted-ref and floor checks refuse in keyed mode exactly as keyless.
-    rc, log, called = verify_key(keyed, tag="v6.6.6")
+    rc, log, called = verify_key(keyed, good, tag="v6.6.6")
     check("verify --key: a tag NOT on the trusted ref -> refused before cosign (shared check)",
           rc == 1 and "not reachable from" in log and evil_sha[:12] in log and called is None, log)
-    rc, log, called = verify_key(keyed, tag="v0.9.0")
+    rc, log, called = verify_key(keyed, good, tag="v0.9.0")
     check("verify --key: a tag BELOW the release floor -> refused before cosign (shared check)",
           rc == 1 and "release floor" in log and called is None, log)
-    rc, log, called = verify_key(keyed, trusted="refs/tags/v1.2.0")
+    rc, log, called = verify_key(keyed, good, trusted="refs/tags/v1.2.0")
     check("verify --key: a tag as the trusted ref -> refused (shared check)",
           rc == 1 and "not a branch" in log and called is None, log)
-    rc, log, called = verify_key(keyed, tree_dir=tree)
+    rc, log, called = verify_key(keyed, good, tree_dir=tree)
     check("verify --key --tree: the tree that was signed -> passes (shared check)",
           rc == 0 and "tree: ok" in log, log)
 
