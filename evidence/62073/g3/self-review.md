@@ -29,10 +29,39 @@ verdict: pass
   line (it exited 1 silently: `grep -v` exits 1 on no lines, and pipefail ended the script);
   `--key=PATH` and `--key --` are tested; the header no longer calls keyed mode "the same".
 - Temporary files (the key copy, the statement) go through one EXIT trap.
+- **The tag is looked up exactly** (review B1, added after the first review). `statement` and
+  `verify` (both modes) resolve the tag through one function, `resolve_tag`: `git
+  check-ref-format refs/tags/TAG`, then one `git for-each-ref` read that must list exactly
+  `refs/tags/TAG` with no symref target, and only that ref's object is peeled to a commit. The
+  first version used `git rev-parse refs/tags/TAG^{commit}`, git's loose lookup, which resolved a
+  describe name (`v9.9.9-1-g<sha prefix>`), a tag named `refs/tags/v2.0.0` for `v2.0.0`, a branch
+  named `refs/tags/v3.0.0` for `v3.0.0`, `V1.3.0` for a loose `v1.3.0` on a case-insensitive
+  filesystem, and a symbolic ref under `refs/tags/` that follows a branch. So the header's "the
+  commit is read from DIR" and this record's "a tag the repository does not hold is refused" were
+  false until this change.
 
 Keyless is unchanged: its cosign argv test is untouched and passes.
 
 ## Verified independently
+
+Review B1 (commits b50b531 and 2a69f37 add the tests, 96c10cd the fix):
+
+- **Red on e37396b's script:** the B1 tests committed first, the script still e37396b's, on this
+  Windows host: **rc=1, `16 FAILED`, 121 `[ok]`**. For each of the five names (describe name,
+  `refs/tags/refs/tags/v2.0.0`, branch `refs/tags/v3.0.0`, `V1.3.0`, symbolic `v4.0.0`) three
+  checks fail: `statement` wrote a statement, and `verify --key` (with a forged statement) and
+  keyless `verify` reached cosign and passed. The 16th, a name with a `^{commit}` suffix, was
+  already refused, under the "not in the repository" message rather than "not a valid tag name".
+- **Green with the fix:** Windows host **rc=0, 137 `[ok]`, `all passed`**; python:3.13 container
+  (`--network none --cpus 2 --memory 2g`, under the shared docker-test lock, PyYAML installed
+  offline from the hash-pinned `ci/requirements.txt`): **rc=0, 137 `[ok]`, `all passed`**. On
+  Linux the case check is a guard (the filesystem is case-sensitive, so the old lookup also
+  refused it); the other four names fail there on the old code the same way.
+- ShellCheck 0.10.0 (`koalaman/shellcheck-alpine:v0.10.0`, `-S warning`) on the fixed script:
+  clean, rc=0. `test/supply-chain.test.py`, `test/test-manifest.test.py`,
+  `test/self-review-docs.test.py` and `node test/selfreview-check.test.js` pass on the host.
+
+The first review's evidence, at e37396b:
 
 - `test/platform-release.test.py` in python:3.13 (the CI image), `--network none`,
   `--cpus 2 --memory 2g`, under the shared docker-test lock: **rc=0, 120 checks `[ok]`, `all passed`**.
@@ -67,12 +96,19 @@ Keyless is unchanged: its cosign argv test is untouched and passes.
 
 ## Not verified
 
-- The transit key (`hashivault://binnacle-release`) has signed no release yet: the release job is a later change, and
+- The release signing key has signed no release yet: the release job is a later change, and
   this one never touches Vault. The e2e stands a local key in for it; cosign's hashivault provider
   is exercised for the first time by that job.
 - No consumer passes `--key` yet: binnacle's `verify-artifact` still verifies keyless with
   `--trusted-ref HEAD`, which this change leaves accepted. The job's change moves it to
   `--key --trusted-ref main`.
+- The offline end-to-end with the real cosign was not re-run after the B1 fix (2026-12-06 ~02:50Z).
+  The fix changes only the tag lookup, which runs before cosign, and the stubbed suite covers it;
+  the e2e's 17 checks above are e37396b's.
+- Two constraints on the release job's slice, not this one (review nits N1, N2): the job must
+  pass `--trusted-ref main` literally, never a parameter; and an attestation made with the same
+  key must not stand in for the release signature (attest only the manifest, which no statement
+  equals, or have the job require a plain message signature over the statement).
 
 ## Cold-read notes
 
@@ -80,12 +116,14 @@ Keyless is unchanged: its cosign argv test is untouched and passes.
   validated before it is printed (slug regex, `git check-ref-format`, 40 hex, a 64-hex digest),
   so no input can add a line, and the format line is fixed at `v1` with a comment saying a
   changed format gets a new version rather than a new meaning.
-- `verify --key` takes the commit from `git rev-parse refs/tags/TAG^{commit}` in the repository
-  it was given, the same read the tag checks already use; the statement never comes from the
-  release assets. A cold reader should confirm that no code path reads a statement file.
+- `verify --key` takes the commit from `resolve_tag`: the ref named exactly `refs/tags/TAG` in
+  the repository it was given, the same read `statement` and keyless `verify` use; the statement
+  never comes from the release assets. A cold reader should confirm that no code path reads a
+  statement file, and that no other `rev-parse` of a tag name remains.
 - The repository is lowercased in the statement because GitHub names are case-insensitive; the
-  tag is not (git tags are case-sensitive, and a tag the repository does not hold is refused).
-  A test pins the repository's case; none pins the tag's, which rests on the tag lookup.
+  tag is not (git tags are case-sensitive, and `resolve_tag` refuses a tag the repository does
+  not hold under that exact name). Tests pin both: the repository's case passes, and `V1.3.0`
+  for a loose `v1.3.0` is refused.
 - `--insecure-ignore-tlog=true` reads as alarming. In keyed mode it is the decision recorded in
   binnacle ADR-0001 D3: there is no log entry to check, and without the flag cosign 3 will not
   check a key signature offline at all. Keyless mode does not pass it (its argv test is unchanged).
