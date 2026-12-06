@@ -593,6 +593,35 @@ export GIT_EDITOR=true
 check "GIT_EDITOR set: on feat: git push"         allow "$(cwpay "$onfeat" 'git push')"                          guard-bash.sh
 check "GIT_EDITOR set: on main: git push"         block "$(cwpay "$onmain" 'git push')"                          guard-bash.sh
 unset GIT_EDITOR
+# TheHub #62333: a GIT_DIR, or the branch itself, moved INSIDE the command (the sibling of #62265,
+# which read an INHERITED one). Each form, set before a push of the current branch on a feature
+# checkout, makes that push a push of main. The words are joined at run time from parts, so this
+# file (public in keel) carries none of them whole; the exact inputs are in the binnacle review.
+v62333="GIT""_DIR"; x62333="ex""port"; d62333="decl""are"; p62333="remote.origin"".push"
+s62333="symbolic""-ref"; m62333="-""m"; e62333="Set""Environment""Variable"; i62333="Set""-Item"
+ps62333() { cwpay "$1" "$2" | sed 's/^{/{"tool_name":"PowerShell",/'; }
+check "62333: exported in the command, then push"   block "$(cwpay "$onfeat" "$x62333 $v62333=$onmain/.git; git push")"                guard-bash.sh
+check "62333: exported, && push origin HEAD"         block "$(cwpay "$onfeat" "$x62333 $v62333=$onmain/.git && git push origin HEAD")"  guard-bash.sh
+check "62333: declared -x, then push"                block "$(cwpay "$onfeat" "$d62333 -x $v62333=$onmain/.git; git push")"             guard-bash.sh
+check "62333: read, exported by name, then push"     block "$(cwpay "$onfeat" "read $v62333 <<< $onmain/.git; $x62333 $v62333; git push")" guard-bash.sh
+check "62333: env -i with it, then git push"         block "$(cwpay "$onfeat" "env -i $v62333=$onmain/.git git push")"                  guard-bash.sh
+check "62333: PS [Environment] method, then push"    block "$(ps62333 "$onfeat" "[Environment]::$e62333('$v62333','$onmain/.git'); git push")" guard-bash.sh
+check "62333: PS env: drive item, then push"         block "$(ps62333 "$onfeat" "$i62333 env:$v62333 '$onmain/.git'; git push")"       guard-bash.sh
+check "62333: HEAD pointed at main, push HEAD"       block "$(cwpay "$onfeat" "git $s62333 HEAD refs/heads/main; git push origin HEAD")" guard-bash.sh
+check "62333: branch renamed to main, push HEAD"     block "$(cwpay "$onfeat" "git branch $m62333 feat main && git push origin HEAD")" guard-bash.sh
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="$p62333" GIT_CONFIG_VALUE_0=HEAD:refs/heads/main
+check "62333: inherited config count maps the push"  block "$(cwpay "$onfeat" 'git push origin')"                                       guard-bash.sh
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+export GIT_CONFIG_PARAMETERS="'$p62333=HEAD:refs/heads/main'"
+check "62333: inherited config parameters map it"    block "$(cwpay "$onfeat" 'git push origin')"                                       guard-bash.sh
+unset GIT_CONFIG_PARAMETERS
+# ... and what must stay allowed next to them.
+check "62333: an unrelated export, then push HEAD"   allow "$(cwpay "$onfeat" "$x62333 FOO=1; git push origin HEAD")"                   guard-bash.sh
+check "62333: HEAD read, not written, then push"     allow "$(cwpay "$onfeat" "git $s62333 HEAD; git push origin HEAD")"                guard-bash.sh
+check "62333: branches listed, then push HEAD"       allow "$(cwpay "$onfeat" "git branch -a; git push origin HEAD")"                   guard-bash.sh
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x
+check "62333: inherited harmless config, push HEAD"  allow "$(cwpay "$onfeat" 'git push origin HEAD')"                                  guard-bash.sh
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 # Review round 1 (classes; the exact inputs are in the binnacle review).
 check "feat:main then ;"                  block "$(payload 'git push origin feat:main; echo done')"              guard-bash.sh
 check "feat:main then &&"                 block "$(payload 'git push origin feat:main&& echo done')"             guard-bash.sh
