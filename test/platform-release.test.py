@@ -32,7 +32,12 @@ PATH, so what is tested is the script's own decisions:
     over the bare manifest is refused. Here cosign is a stub whose "signature"
     is the key's and the signed bytes' sha256, so it binds both as a real one
     does. Keyed mode refuses --trusted-ref HEAD (a branch carrying its own key),
-    an empty or blank key file with a REFUSED line, and --key=PATH / --key --.
+    an empty or blank key file with a REFUSED line, and --key=PATH / --key --;
+  * a tag is a ref the repository holds, spelled exactly (TheHub #62073 review B1):
+    `statement` and `verify` (keyed and keyless) refuse a describe name, a tag
+    named refs/tags/<tag>, a branch named refs/tags/<tag>, another case of a
+    loose tag and a symbolic ref under refs/tags/, all of which git's loose
+    `rev-parse refs/tags/<tag>` resolved.
 
 PLATFORM-OWNED (platform/MANIFEST.yml), so it reads only platform-owned files.
 The tests of ci/scripts/supply-chain.sh and .github/workflows/release.yml,
@@ -898,6 +903,51 @@ try:
     rc, log, called = verify_key(keyed, good, tree_dir=tree)
     check("verify --key --tree: the tree that was signed -> passes (shared check)",
           rc == 0 and "tree: ok" in log, log)
+
+    # A tag is a ref the repository HOLDS under refs/tags/, spelled exactly (TheHub #62073
+    # review B1). `git rev-parse refs/tags/TAG^{commit}` is git's loose lookup and resolved
+    # each of these, though the repository holds no tag by that name:
+    #   * a describe name, v9.9.9-1-g<sha prefix>: no such tag, git reads the prefix as a sha;
+    #   * v2.0.0 where only refs/tags/refs/tags/v2.0.0 exists (a tag NAMED refs/tags/v2.0.0);
+    #   * v3.0.0 where only a BRANCH named refs/tags/v3.0.0 exists (refs/heads/refs/tags/v3.0.0);
+    #   * V1.3.0 where only v1.3.0 exists, as a loose ref: on a case-insensitive filesystem
+    #     (Windows, macOS) the file opens under either case. On Linux this one is a guard;
+    #   * v4.0.0, a SYMBOLIC ref under refs/tags/ pointing at a branch: it names the branch's
+    #     tip, whatever that is when the verifier runs, so it is no fixed release.
+    # The forged statement is what a holder of the signing key could sign for that name, so a
+    # refusal here is the lookup's, not the signature's: cosign must never be called.
+    subprocess.run([*kd, "update-ref", "refs/tags/refs/tags/v2.0.0", main_sha], check=True)
+    subprocess.run([*kd, "branch", "refs/tags/v3.0.0", main_sha], check=True)
+    subprocess.run([*kd, "symbolic-ref", "refs/tags/v4.0.0", "refs/heads/main"], check=True)
+    keyed_main = rev(keyed, "refs/heads/main")
+
+    def forged(name, tag, commit, repo="owner/keel"):
+        st = (f"platform-release-statement/v1\nrepo: {repo}\ntag: {tag}\ncommit: {commit}\n"
+              f"manifest-sha256: {hashlib.sha256(out.read_bytes()).hexdigest()}\n").encode()
+        b = tmp / name
+        b.write_text(stub_sig(good_pem, st), encoding="utf-8", newline="\n")
+        return b
+
+    for tag, commit, what in ((f"v9.9.9-1-g{main_sha[:7]}", main_sha, "a describe name (no such tag)"),
+                              ("v2.0.0", main_sha, "only refs/tags/refs/tags/v2.0.0 exists"),
+                              ("v3.0.0", main_sha, "only a BRANCH named refs/tags/v3.0.0 exists"),
+                              ("V1.3.0", v130_sha, "only v1.3.0 exists (case)"),
+                              ("v4.0.0", keyed_main, "a symbolic ref to a branch")):
+        rc, log, st = statement(keyed, tag=tag)
+        check(f"statement: tag {tag}, {what} -> refused, nothing written",
+              rc == 1 and "is not in the repository at" in log and st is None, log)
+        rc, log, called = verify_key(keyed, forged(f"forged-{tag}.json", tag, commit), tag=tag)
+        check(f"verify --key: tag {tag}, {what} -> refused before cosign",
+              rc == 1 and "is not in the repository at" in log and called is None, log)
+        rc, log, called = verify(bundle.as_posix(), tag=tag, git_dir=keyed)
+        check(f"verify (keyless): tag {tag}, {what} -> refused before cosign",
+              rc == 1 and "is not in the repository at" in log and called is None, log)
+    rc, log, st = statement(keyed, tag="v1.3.0")
+    check("statement: ... while v1.3.0, a real loose tag, still resolves (guard: the lookup is exact, not broken)",
+          rc == 0 and st is not None and f"commit: {v130_sha}".encode() in st, log)
+    rc, log, st = statement(keyed, tag="v1.2.0^{commit}")
+    check("statement: a tag name carrying a revision suffix (^{commit}) -> refused as not a valid tag name",
+          rc == 1 and "not a valid tag name" in log and st is None, log)
 
     rc, log, _ = verify(bundle.as_posix(), tree_dir=tree)
     check("verify --tree: the tree that was signed -> passes", rc == 0 and "tree: ok" in log, log)
