@@ -935,13 +935,13 @@ try:
                               ("v4.0.0", keyed_main, "a symbolic ref to a branch")):
         rc, log, st = statement(keyed, tag=tag)
         check(f"statement: tag {tag}, {what} -> refused, nothing written",
-              rc == 1 and "is not in the repository at" in log and st is None, log)
+              rc == 1 and f"tag {tag} is not in the repository at" in log and st is None, log)
         rc, log, called = verify_key(keyed, forged(f"forged-{tag}.json", tag, commit), tag=tag)
         check(f"verify --key: tag {tag}, {what} -> refused before cosign",
-              rc == 1 and "is not in the repository at" in log and called is None, log)
+              rc == 1 and f"tag {tag} is not in the repository at" in log and called is None, log)
         rc, log, called = verify(bundle.as_posix(), tag=tag, git_dir=keyed)
         check(f"verify (keyless): tag {tag}, {what} -> refused before cosign",
-              rc == 1 and "is not in the repository at" in log and called is None, log)
+              rc == 1 and f"tag {tag} is not in the repository at" in log and called is None, log)
     rc, log, st = statement(keyed, tag="v1.3.0")
     check("statement: ... while v1.3.0, a real loose tag, still resolves (guard: the lookup is exact, not broken)",
           rc == 0 and st is not None and f"commit: {v130_sha}".encode() in st, log)
