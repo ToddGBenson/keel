@@ -93,11 +93,12 @@
 #           platform-release-statement/v1
 #           repo: <OWNER/REPO, lowercased: GitHub names are case-insensitive>
 #           tag: <TAG>
-#           commit: <the 40-hex commit refs/tags/TAG resolves to in DIR>
+#           commit: <the 40-hex commit of the ref DIR holds as exactly refs/tags/TAG>
 #           manifest-sha256: <sha256 of F's bytes>
 #
 #       Five lines, LF endings, nothing else. The commit is read from DIR,
-#       never given, so a signer cannot name a commit the tag is not on.
+#       never given, so a signer cannot name a commit the tag is not on. The tag is
+#       looked up exactly (resolve_tag): a name DIR holds no tag for is refused.
 #       `verify --key` builds the bytes it checks with the same function.
 #
 # Every refusal exits 1 and says which check refused. There is no warn-only
@@ -161,6 +162,28 @@ resolve_trusted() { # $1 git dir, $2 ref -> prints its commit
   esac
   git -C "$gitdir" rev-parse --verify --quiet "${full}^{commit}" \
     || die "trusted ref '${ref}' does not resolve in ${gitdir}"
+}
+# The commit a TAG names: the ref the repository holds under exactly refs/tags/<tag>, nothing
+# else (TheHub #62073 review B1). `git rev-parse refs/tags/<tag>^{commit}` is git's loose
+# lookup and resolved names that are not tags at all: a describe name (v9.9.9-1-g<sha prefix>,
+# read as a sha prefix), a tag or a branch NAMED refs/tags/<tag> (refs/tags/refs/tags/<tag>,
+# refs/heads/refs/tags/<tag>), another case of a loose tag on a case-insensitive filesystem,
+# and a symbolic ref, which follows a branch. So: the name must be a valid tag name; one
+# for-each-ref read must list exactly refs/tags/<tag>, not symbolic; and only the object THAT
+# ref holds is peeled to a commit. `statement` and `verify` (both modes) use this one function.
+resolve_tag() { # $1 git dir, $2 tag -> prints its commit
+  local gitdir=$1 tag=$2 line oid tab=$'\t'
+  git check-ref-format "refs/tags/${tag}" \
+    || die "'${tag}' is not a valid tag name"
+  # One read, so the name, the symref and the object come from the same ref. A ref name cannot
+  # hold a tab (check-ref-format refuses control characters), so the fields split cleanly.
+  line="$(git -C "$gitdir" for-each-ref --format='%(objectname)%09%(refname)%09%(symref)' "refs/tags/${tag}")" \
+    || die "cannot list refs/tags/${tag} in ${gitdir}"
+  oid="${line%%"${tab}"*}"
+  [[ "$oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] && [ "$line" = "${oid}${tab}refs/tags/${tag}${tab}" ] \
+    || die "tag ${tag} is not in the repository at ${gitdir}: no ref is named exactly refs/tags/${tag} (a describe name, another case, or a tag or branch named refs/tags/${tag} is not that tag), or it is a symbolic ref"
+  git -C "$gitdir" rev-parse --verify --quiet "${oid}^{commit}" \
+    || die "tag ${tag} in ${gitdir} does not point at a commit"
 }
 release_floor() { # $1 git dir, $2 trusted sha, $3 OWNER/REPO -> prints the floor sha
   local gitdir=$1 trusted=$2 repo=$3 cfg base=""
@@ -396,8 +419,7 @@ statement() {
   [ -n "$manifest" ] && [ -s "$manifest" ] || die "statement: no manifest at '${manifest}'; nothing to state"
   [ -n "$gitdir" ] || die "statement: --git DIR is required: the tag's commit is read from it, never given"
   [ -n "$out" ]    || die "statement: --out FILE is required"
-  commit="$(git -C "$gitdir" rev-parse --verify --quiet "refs/tags/${tag}^{commit}")" \
-    || die "statement: tag ${tag} is not in the repository at ${gitdir}"
+  commit="$(resolve_tag "$gitdir" "$tag")" || exit 1
   write_statement "$manifest" "$repo" "$tag" "$commit" "$out"
   echo "statement: ${repo} ${tag} at ${commit}, manifest $(sed -n 's/^manifest-sha256: //p' "$out")"
 }
@@ -495,8 +517,7 @@ verify() {
   # The tag's commit, and that it is on the trusted ref. Before cosign: a
   # valid signature from an unreviewed workflow is still refused.
   local commit trusted_sha
-  commit="$(git -C "$gitdir" rev-parse --verify --quiet "refs/tags/${tag}^{commit}")" \
-    || die "tag ${tag} is not in the repository at ${gitdir}; cannot tell which commit signed it"
+  commit="$(resolve_tag "$gitdir" "$tag")" || exit 1
   trusted_sha="$(resolve_trusted "$gitdir" "$trusted")" || exit 1
   if ! git -C "$gitdir" merge-base --is-ancestor "$commit" "$trusted_sha"; then
     die "tag ${tag} is on commit ${commit}, which is not reachable from ${trusted} (${trusted_sha}): its release.yml was never on ${trusted}, so its signature says nothing about the G5 gate"
