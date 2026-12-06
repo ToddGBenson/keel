@@ -56,7 +56,8 @@ Review B1 (commits b50b531 and 2a69f37 add the tests, 96c10cd the fix):
   (`--network none --cpus 2 --memory 2g`, under the shared docker-test lock, PyYAML installed
   offline from the hash-pinned `ci/requirements.txt`): **rc=0, 137 `[ok]`, `all passed`**. On
   Linux the case check is a guard (the filesystem is case-sensitive, so the old lookup also
-  refused it); the other four names fail there on the old code the same way.
+  refused it). The same container on e37396b's script: **rc=1, `12 FAILED`, 125 `[ok]`**, the
+  other four names' three checks each.
 - ShellCheck 0.10.0 (`koalaman/shellcheck-alpine:v0.10.0`, `-S warning`) on the fixed script:
   clean, rc=0. `test/supply-chain.test.py`, `test/test-manifest.test.py`,
   `test/self-review-docs.test.py` and `node test/selfreview-check.test.js` pass on the host.
