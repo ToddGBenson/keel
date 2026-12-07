@@ -1362,7 +1362,11 @@ fi
 #     push is refused outright (they can map a push onto main);
 #   - if the command changes directory, sets GIT_DIR or GIT_WORK_TREE, or checks out or
 #     switches a branch anywhere, the branch the push will see cannot be read from here, so
-#     the push is refused with a clear message: run it as a command of its own;
+#     the push is refused with a clear message: run it as a command of its own. TheHub #62333:
+#     "sets" includes export, declare, typeset, readonly, local and read naming them, and
+#     PowerShell's env: drive items (Set-Item, New-Item) and [Environment] method (read in the
+#     whole text, since the reader splits a call at its parentheses); "switches"
+#     includes git symbolic-ref with a target and git branch -m / -M / --move;
 #   - otherwise the branch is read where the push runs, with git symbolic-ref through the
 #     fault-recording wrapper. Outside a repository (git exits 128) there is nothing to judge,
 #     and the push is allowed.
@@ -1392,6 +1396,7 @@ function emit(x, lx) {
   decided = 1
   # Hook train review: without its directory (either slash) or .exe, as push_judge reads it.
   sub(/^.*[\/\\]/, "", lx); sub(/\.exe$/, "", lx)
+  if (lx ~ /^(export|declare|typeset|readonly|local|read|set-item|si|new-item|ni)$/) keep = 1   # TheHub #62333
   if (lx ~ /^(cd|pushd|popd|chdir|set-location|sl|push-location|pop-location|eval)$/) keep = 1
   if (lx ~ /^(sh|bash|dash|zsh|ash|ksh|mksh|yash|rbash|fish|su|pwsh|powershell|cmd|find)$/) keep = 1
   if (lx ~ /^(env|command|exec|nice|time|sudo|doas|timeout|stdbuf|setsid|ionice|xargs)$/) keep = 1
@@ -1626,12 +1631,16 @@ push_judge() { # $@: the words of one invocation
       *'$'*|*'`'*) kind="dyn" ;;   # TheHub #62332: "$SHELL", $(command -v git): a name this hook cannot read
       git) isgit=1 ;;
       *git) [ "${w[i+1]:-}" = "git" ] && isgit=1 ;;   # a path whose separators the tokenizer dropped
+      # TheHub #62333: a command that sets a variable (or a PowerShell env: drive item) can set the
+      # git directory for the push after it, as an assignment before the command does.
+      export|declare|typeset|readonly|local|read|set-item|si|new-item|ni) kind="setvar" ;;
     esac
   fi
   shopt -u nocasematch
   [ "$i" -ge "$n" ] && return 0
   case "$kind" in
     cd) push_moves=1; return 0 ;;
+    setvar) a="${w[*]:i}"; case "${a,,}" in *git_dir*|*git_work_tree*) push_moves=1 ;; esac; return 0 ;;
     sh)
       # A shell -c body is a command of its own: judge it the same way (review round 2).
       # TheHub #62332: -o / -O take a value (bash -o pipefail -c); su takes a user; with no -c, a
@@ -1745,14 +1754,39 @@ push_judge() { # $@: the words of one invocation
     [ -n "$fw" ] || block "a git command run through an alias given with -c (alias.${lsub}), which this hook does not expand; it may be a push. Write the subcommand out." "AC-5, CM-5"
     sub=$fw
   fi
+  local k2 np=0
   case "$sub" in
     checkout|switch) push_moves=1; return 0 ;;
+    # TheHub #62333: the branch changes without a checkout. symbolic-ref with a ref AND a target
+    # writes HEAD (one name only reads it); branch -m / -M / --move renames (the current) branch.
+    symbolic-ref)
+      for ((k2 = i + 1; k2 < n; k2++)); do
+        case "${w[k2]}" in -m) k2=$((k2 + 1)) ;; -*) ;; *) np=$((np + 1)) ;; esac
+      done
+      [ "$np" -ge 2 ] && push_moves=1
+      return 0 ;;
+    branch)
+      for ((k2 = i + 1; k2 < n; k2++)); do
+        case "${w[k2]}" in --move) push_moves=1 ;; --*) ;; -*[mM]*) push_moves=1 ;; esac
+      done
+      return 0 ;;
     send-pack) block "git send-pack, the plumbing under git push, which can move main. Push a feature branch with git push." "AC-5, CM-5" ;;
     push) ;;
     *'$'*|*'`'*) block "a git command whose subcommand ($sub) is not written literally; it may be a push. Write the command out." "AC-5, CM-5" ;;
     *) return 0 ;;
   esac
   [ -n "$unknown" ] && block "a git push after a global option this hook cannot read ($unknown). Push without it, or name the branch: git push origin <feature>." "AC-5, CM-5"
+  # TheHub #62333: git config INHERITED through the environment maps a push as -c does: a
+  # GIT_CONFIG_KEY_<n> (of GIT_CONFIG_COUNT) or GIT_CONFIG_PARAMETERS naming push, mirror or alias.
+  if [ -z "$cfg_bad" ]; then
+    case "${GIT_CONFIG_PARAMETERS:-}" in *[Pp][Uu][Ss][Hh]*|*[Mm][Ii][Rr][Rr][Oo][Rr]*|*[Aa][Ll][Ii][Aa][Ss].*) cfg_bad="GIT_CONFIG_PARAMETERS (inherited)" ;; esac
+    local kc=${GIT_CONFIG_COUNT:-0} kk kn
+    case "$kc" in ''|*[!0-9]*) kc=0 ;; esac
+    for ((kk = 0; kk < kc && kk < 100 && ${#cfg_bad} == 0; kk++)); do
+      kn="GIT_CONFIG_KEY_$kk"
+      case "${!kn:-}" in *[Pp][Uu][Ss][Hh]*|*[Mm][Ii][Rr][Rr][Oo][Rr]*|[Aa][Ll][Ii][Aa][Ss].*) cfg_bad="$kn=${!kn} (inherited)" ;; esac
+    done
+  fi
   [ -n "$cfg_bad" ] && block "a git push with $cfg_bad, git config that can map the push onto main. Push a feature branch by name." "AC-5, CM-5"
   i=$((i + 1))
   local dyn=0 r dst name
@@ -1806,7 +1840,9 @@ push_judge() { # $@: the words of one invocation
   if [ -n "$dir" ]; then case "$dir" in /*|[A-Za-z]:[/\\]*) base=$dir ;; *) base="$base/$dir" ;; esac; fi
   # TheHub #62265: git reads GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_CEILING_DIRECTORIES, the
   # GIT_CONFIG_* injections and the rest from the environment, and the hook inherits whatever its
-  # caller set. With GIT_DIR naming a feature checkout's .git (or no repository at all), the read
+  # caller set. (TheHub #62333: this reading judges only WHICH BRANCH is current. An inherited
+  # GIT_CONFIG_COUNT/KEY_<n> or GIT_CONFIG_PARAMETERS that maps the push is judged with -c's,
+  # above, at cfg_bad; an inherited GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM file is not read.) With GIT_DIR naming a feature checkout's .git (or no repository at all), the read
   # below said "feat" (or "not a repository") for a checkout on main, and the push was allowed. The
   # branch is now read with every GIT_* variable removed, from the payload's cwd. It is not ONLY
   # read that way: the push itself inherits the same environment, so a GIT_DIR naming main's .git
@@ -1847,6 +1883,11 @@ push_guard() { # $1: one view of the command
   # TheHub #62239 review: \005 separates the bodies of one level (below); only the command
   # itself (depth 0) is text an agent wrote, so only it is cleaned of the marks.
   [ "$push_depth" -eq 0 ] && src=${src//[$'\001\002\003\004\005']/?}
+  # TheHub #62333: PowerShell's [Environment] method that sets a process variable, naming the git
+  # directory (the exact input is in the binnacle review). The reader
+  # splits a call at its parentheses, so no one segment holds both the method and the name: the
+  # whole text is read for the pair instead, and a push of the current branch after it is refused.
+  case "${src,,}" in *setenvironmentvariable*git_dir*|*setenvironmentvariable*git_work_tree*) push_moves=1 ;; esac
   mapfile -t toks < <(printf '%s' "$src" | LC_ALL=C awk "$push_tok_awk")
   # Review of TheHub #62332: a # the reader could not prove is a comment (\006): the text is read
   # again with that # as an ordinary character, and both readings are judged.
